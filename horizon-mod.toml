@@ -1,6 +1,6 @@
 id = "rftoolsbuilder"
 name = "RFTools Builder"
-version = "0.2.10"
+version = "0.2.16"
 description = """RFTools Builder for Horizon: the Builder block and its shape cards. A card carries a
 shape (box, sphere, cylinder, capped cylinder, prism, cone, top and bottom dome, torus, heart) or
 one of the quarry card types (normal, silk touch, fortune, and their clearing variants) or the void
@@ -23,8 +23,18 @@ liquid card places a bucket of fluid from the tank into each replaceable cell, a
 fluid reads the tank's exact millibuckets back. A mover controller spends the jar's 1000 FE per
 move to send the entities standing on a source mover to an available destination mover over
 floor(distance) interpolated ticks, transferring the vehicle card on arrival; /rftoolsbuilder
-move, movercard, moverstatus and movercharge drive it. The shields, space chamber, composer,
-projector and scanner are not carried."""
+move, movercard, moverstatus and movercharge drive it. A shield projector holds the jar's
+200,000 FE buffer, composes a shield volume and spends its 1000 FE (2000 for player-type damage)
+per spike to hurt the entities inside it for 5.0 damage through the game's own hurt path, refusing
+to act when it cannot pay the per-tick upkeep; /rftoolsbuilder shield, shieldmode, shieldcharge and
+shieldstatus drive it. A space chamber controller holds the jar's 1,000,000 FE buffer and copies a
+3x3x3 volume's blocks and their block entities' saved data to a destination for 500 FE a cell: Copy
+leaves the source intact, Move clears it and carries the entities in the volume, and Swap exchanges
+the two ends; /rftoolsbuilder chamber, chambercharge and chamberstatus drive it. A progress HUD draws
+a segment per cell over the hotbar while a Builder is targeted, and cyan in-world hilight boxes (one
+per acted cell) are submitted as world geometry above it; both read the same saved pass progress the
+status readout prints. The jar's GUI node selection, rotation, fake-player placement and the
+Back/Collect modes are not carried."""
 authors = ["McJty"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside data/ and assets/. The id is the resource namespace and the only identity: Cargo's
@@ -43,5 +53,5 @@ issues = "https://github.com/McJtyMods/RFToolsBuilder/issues"
 
 [native]
 game = "26.3"
-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

@@ -2,8 +2,16 @@
   "block.rftoolsbuilder.builder": "Builder",
   "block.rftoolsbuilder.mover": "Mover",
   "block.rftoolsbuilder.mover_controller": "Mover Controller",
-  "item.rftoolsbuilder.shape_card_def": "Shape Card",
+  "block.rftoolsbuilder.shield_block": "Shield Block",
+  "block.rftoolsbuilder.shield_projector": "Shield Projector",
+  "block.rftoolsbuilder.shield_template_block": "Shield Template Block",
+  "block.rftoolsbuilder.space_chamber_controller": "Space Chamber Controller",
   "item.rftoolsbuilder.mover": "Mover",
   "item.rftoolsbuilder.mover_controller": "Mover Controller",
+  "item.rftoolsbuilder.shape_card_def": "Shape Card",
+  "item.rftoolsbuilder.shield_block": "Shield Block",
+  "item.rftoolsbuilder.shield_projector": "Shield Projector",
+  "item.rftoolsbuilder.shield_template_block": "Shield Template Block",
+  "item.rftoolsbuilder.space_chamber_controller": "Space Chamber Controller",
   "itemGroup.rftoolsbuilder": "RFTools Builder"
 }

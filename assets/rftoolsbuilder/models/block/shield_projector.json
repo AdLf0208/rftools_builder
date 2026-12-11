@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "down": "rftoolsbase:block/base/machinebottom",
+    "east": "rftoolsbuilder:block/machineshieldprojector",
+    "north": "rftoolsbuilder:block/machineshieldprojector",
+    "particle": "rftoolsbuilder:block/machineshieldprojector",
+    "south": "rftoolsbuilder:block/machineshieldprojector",
+    "up": "rftoolsbase:block/base/machinetop",
+    "west": "rftoolsbuilder:block/machineshieldprojector"
+  }
+}

@@ -25,8 +25,9 @@ pub mod runtime;
 mod support;
 
 use mod_api::{
-    self, ComponentTypesEvent, Flow, Hooks, HostSide, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    self, ClientHost, ComponentTypesEvent, Flow, GuiLayerDrawEvent, Hooks, HostSide,
+    RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
+    RenderLevelStageEvent, RightClickBlockEvent, RunModCommandEvent, ServerHost,
 };
 
 /// The mod holds no state of its own: a Builder's progress is its block
@@ -65,5 +66,26 @@ impl Hooks for Mod {
         event: &mut RunModCommandEvent<'_>,
     ) -> Flow {
         support::on_run_mod_command(host, event)
+    }
+
+    /// The one HUD layer the Builder's progress bar is drawn on (gap 13).
+    fn register_gui_layers(
+        &self,
+        _cx: &RegistrationContext,
+        event: &mut RegisterGuiLayersEvent<'_>,
+    ) {
+        support::on_register_gui_layers(event);
+    }
+
+    /// Paint the progress bar for the Builder under the crosshair, from the
+    /// client's copy of that Builder's saved pass progress.
+    fn gui_layer_draw(&self, host: &dyn ClientHost, event: &mut GuiLayerDrawEvent<'_>) {
+        support::on_gui_layer_draw(host, event);
+    }
+
+    /// Draw the in-world hilight boxes for the Builder under the crosshair,
+    /// one per acted cell, from that same saved progress.
+    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
+        support::on_render_level_stage(host, event);
     }
 }

@@ -166,8 +166,9 @@ pub fn tag_of(material: &str) -> &'static str {
     }
 }
 
-/// The shapes a card can name (`mcjty.rftoolsbuilder.shapes.Shape` minus the
-/// three this slice does not carry: composition, scan, and the space card).
+/// The shapes a card can name (`mcjty.rftoolsbuilder.shapes.Shape`, all
+/// twelve constants: the ten pure formulas plus composition and scan; the
+/// jar's separate "space" card is a card type, not a shape).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
     /// `SHAPE_BOX`: the card's dimension, as a box.
@@ -190,6 +191,10 @@ pub enum Shape {
     Heart,
     /// `SHAPE_CONE`.
     Cone,
+    /// `SHAPE_COMPOSITION`: the union/subtract/intersect of the card's children.
+    Composition,
+    /// `SHAPE_SCAN`: the card's saved volume, replayed cell for cell.
+    Scan,
 }
 
 /// Which way a composition child is turned (`ShapeRotation`).
@@ -302,6 +307,10 @@ pub struct CellFacts {
     /// The card's filter accepts this block (`FilterModuleCache.test` on its clone stack).
     /// `true` for no filter, as upstream's empty filter slot 1 has no predicate.
     pub filter_passes: bool,
+    /// The cell is protected: outside the world border, or outside the world's bounds (the
+    /// glue's `cell_protected` predicate — the part of `ServerLevel.mayInteract` the pin at
+    /// `11cd443` can answer; it has no spawn-protection query, recorded in `notes.md`).
+    pub protected: bool,
 }
 
 /// What the quarry does at one cell.
@@ -330,6 +339,9 @@ pub enum SkipReason {
     /// The card's filter rejected the block (`FilterModuleCache.test` was false): the cell is
     /// skipped, charged `builderRfPerSkipped`, and its drops are never rolled.
     Filtered,
+    /// The cell is protected (outside the world border or the world's bounds): the block
+    /// stays, no drops are rolled and nothing is charged.
+    Protected,
 }
 
 /// One shape card's parameters: the subset of upstream's `ShapeCardData` that
@@ -354,6 +366,312 @@ pub struct Card {
     pub voiding: Voiding,
     /// `ShapeCardData.tagMatching`: expand the void list through each material's block tag.
     pub tag_matching: bool,
+}
+
+/// How a composition child combines with the children before it
+/// (`mcjty.rftoolsbuilder.shapes.ShapeOperation`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShapeOperation {
+    /// `UNION`: a cell in this child is in the composition.
+    #[default]
+    Union,
+    /// `SUBTRACT`: a cell in this child is removed from the composition.
+    Subtract,
+    /// `AND`: a cell stays only when it is in this child and all before it.
+    Intersect,
+}
+
+impl ShapeOperation {
+    /// The jar's enum name, lowercased for the command spelling.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            ShapeOperation::Union => "union",
+            ShapeOperation::Subtract => "subtract",
+            ShapeOperation::Intersect => "intersect",
+        }
+    }
+
+    /// The operation a word names, case-insensitively.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "union" | "or" => Some(ShapeOperation::Union),
+            "subtract" | "minus" => Some(ShapeOperation::Subtract),
+            "intersect" | "and" => Some(ShapeOperation::Intersect),
+            _ => None,
+        }
+    }
+}
+
+/// One child of a composition card (`ShapeCardData.ShapeCardChild`): a shape
+/// card plus the operation and modifier the composer applies to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompositionChild {
+    /// The child card's own shape, dimension, offset and turn.
+    pub card: Card,
+    /// How this child combines with the ones before it.
+    pub operation: ShapeOperation,
+}
+
+/// One cell of a scan card's saved volume: a position relative to the Builder
+/// that scanned it and the stable block id written there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanCell {
+    /// Position relative to the scanning/placing Builder.
+    pub relative: [i32; 3],
+    /// The block's stable namespaced id (`minecraft:stone`).
+    pub block: String,
+}
+
+/// A bounded set of cells relative to a Builder, in sorted order with no
+/// duplicates. The composer and the scan card both produce one; a cell present
+/// twice is still built once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellSet {
+    cells: Vec<[i32; 3]>,
+}
+
+impl CellSet {
+    /// Build a set from positions, sorting and deduplicating them.
+    #[must_use]
+    pub fn from_cells(cells: impl IntoIterator<Item = [i32; 3]>) -> Self {
+        let mut cells: Vec<[i32; 3]> = cells.into_iter().collect();
+        cells.sort_unstable();
+        cells.dedup();
+        Self { cells }
+    }
+
+    /// How many cells the set holds.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.cells.len() as u64
+    }
+
+    /// Whether the set is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The low corner, per axis, or `None` for an empty set.
+    #[must_use]
+    pub fn min(&self) -> Option<[i32; 3]> {
+        self.cells.first().map(|first| {
+            let mut out = *first;
+            for axis in 0..3 {
+                out[axis] = self
+                    .cells
+                    .iter()
+                    .map(|cell| cell[axis])
+                    .min()
+                    .unwrap_or(first[axis]);
+            }
+            out
+        })
+    }
+
+    /// The high corner, exclusive per axis, or `None` for an empty set.
+    #[must_use]
+    pub fn max(&self) -> Option<[i32; 3]> {
+        self.cells.first().map(|first| {
+            let mut out = [0; 3];
+            for axis in 0..3 {
+                out[axis] = self
+                    .cells
+                    .iter()
+                    .map(|cell| cell[axis])
+                    .max()
+                    .unwrap_or(first[axis])
+                    + 1;
+            }
+            out
+        })
+    }
+
+    /// Whether a position relative to the Builder is one of the set's cells.
+    #[must_use]
+    pub fn contains(&self, relative: [i32; 3]) -> bool {
+        self.cells.binary_search(&relative).is_ok()
+    }
+}
+
+/// The cells a composition covers, relative to the Builder at the origin.
+///
+/// Each child is a `FormulaComposition` child: its own box is centred at its
+/// offset and its turn/flip is applied by [`Card::contains`], then its
+/// `ShapeOperation` combines it with the children before it, in the jar's
+/// order. The walk never enumerates more than [`MAX_CARD_CELLS`] candidates:
+/// a card set is clamped to that limit, so a composition cannot outgrow it.
+#[must_use]
+pub fn composition_cells(children: &[CompositionChild]) -> CellSet {
+    let Some((min, max)) = composition_bounds(children) else {
+        return CellSet::default();
+    };
+    let mut cells = Vec::new();
+    for x in min[0]..max[0] {
+        for y in min[1]..max[1] {
+            for z in min[2]..max[2] {
+                let pos = [x, y, z];
+                let mut inside = false;
+                for child in children {
+                    let hit = child.card.contains([0, 0, 0], pos);
+                    match child.operation {
+                        ShapeOperation::Union => inside |= hit,
+                        ShapeOperation::Subtract => {
+                            if hit {
+                                inside = false;
+                            }
+                        }
+                        ShapeOperation::Intersect => inside = hit && inside,
+                    }
+                }
+                if inside {
+                    cells.push(pos);
+                    if cells.len() as u64 >= MAX_CARD_CELLS {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    CellSet::from_cells(cells)
+}
+
+/// The cells a composition covers with the composer card's own offset added
+/// to every child (`FormulaComposition.setup` adds `parentOffset` to each
+/// clamped child offset).
+#[must_use]
+pub fn composition_cells_at(children: &[CompositionChild], offset: [i32; 3]) -> CellSet {
+    let moved: Vec<CompositionChild> = children
+        .iter()
+        .map(|child| CompositionChild {
+            card: Card {
+                offset: [
+                    child.card.offset[0] + offset[0],
+                    child.card.offset[1] + offset[1],
+                    child.card.offset[2] + offset[2],
+                ],
+                ..child.card
+            },
+            operation: child.operation,
+        })
+        .collect();
+    composition_cells(&moved)
+}
+
+/// How many cells two children share — the overlap the composer's union
+/// subtracts, and the number the in-game 45-cell assertion pins down.
+#[must_use]
+pub fn composition_shared(children: &[CompositionChild]) -> u64 {
+    let Some((min, max)) = composition_bounds(children) else {
+        return 0;
+    };
+    let mut shared = 0u64;
+    for x in min[0]..max[0] {
+        for y in min[1]..max[1] {
+            for z in min[2]..max[2] {
+                let pos = [x, y, z];
+                if children.len() > 1
+                    && children[0].card.contains([0, 0, 0], pos)
+                    && children[1].card.contains([0, 0, 0], pos)
+                {
+                    shared += 1;
+                }
+            }
+        }
+    }
+    shared
+}
+
+/// The bounding box of a composition, relative to the Builder, as low and
+/// exclusive high corners. A card's box is `min_corner`/`max_corner` at the
+/// origin, the same arithmetic the jar's `Bounds` uses.
+fn composition_bounds(children: &[CompositionChild]) -> Option<([i32; 3], [i32; 3])> {
+    let first = children.first()?;
+    let mut min = first.card.min_corner([0, 0, 0]);
+    let mut max = first.card.max_corner([0, 0, 0]);
+    for child in children.iter().skip(1) {
+        let lo = child.card.min_corner([0, 0, 0]);
+        let hi = child.card.max_corner([0, 0, 0]);
+        for axis in 0..3 {
+            min[axis] = min[axis].min(lo[axis]);
+            max[axis] = max[axis].max(hi[axis]);
+        }
+    }
+    Some((min, max))
+}
+
+/// The cells a scan card's saved volume replays, relative to the Builder.
+#[must_use]
+pub fn scan_cells(volume: &[ScanCell]) -> CellSet {
+    CellSet::from_cells(volume.iter().map(|cell| cell.relative))
+}
+
+/// The cells a scan card replays with its own offset added, so the saved
+/// volume can be projected away from the Builder's own cell.
+#[must_use]
+pub fn scan_cells_at(volume: &[ScanCell], offset: [i32; 3]) -> CellSet {
+    CellSet::from_cells(volume.iter().map(|cell| {
+        [
+            cell.relative[0] + offset[0],
+            cell.relative[1] + offset[1],
+            cell.relative[2] + offset[2],
+        ]
+    }))
+}
+
+/// The stable saved form of one scanned cell: `x,y,z,block id`.
+#[must_use]
+pub fn scan_cell_key(cell: &ScanCell) -> String {
+    let [x, y, z] = cell.relative;
+    format!("{x},{y},{z},{}", cell.block)
+}
+
+/// Read one scanned cell back from its saved form. A malformed entry is
+/// ignored rather than making a saved card unreadable.
+#[must_use]
+pub fn scan_cell_from_key(saved: &str) -> Option<ScanCell> {
+    let parts: Vec<&str> = saved.split(',').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let relative = [
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ];
+    if parts[3].is_empty() {
+        return None;
+    }
+    Some(ScanCell {
+        relative,
+        block: parts[3].to_owned(),
+    })
+}
+
+/// A byte-stable readout for a composed volume.
+#[must_use]
+pub fn composition_line(at: [i32; 3], cells: u64, placed: u64, complete: bool) -> String {
+    let [x, y, z] = at;
+    if complete {
+        format!(
+            "Builder at {x} {y} {z}: Composition, {cells} cells, {placed} placed, scan complete"
+        )
+    } else {
+        format!("Builder at {x} {y} {z}: Composition, {cells} cells, {placed} placed")
+    }
+}
+
+/// A byte-stable readout for a scanned volume.
+#[must_use]
+pub fn scan_line(at: [i32; 3], cells: u64, placed: u64, complete: bool) -> String {
+    let [x, y, z] = at;
+    if complete {
+        format!("Builder at {x} {y} {z}: Scan, {cells} cells, {placed} placed, scan complete")
+    } else {
+        format!("Builder at {x} {y} {z}: Scan, {cells} cells, {placed} placed")
+    }
 }
 
 /// Why a card cannot be used.
@@ -708,6 +1026,11 @@ impl Voiding {
 /// writing the block are the glue's.
 #[must_use]
 pub fn quarry_step(quarry: Quarry, facts: CellFacts) -> QuarryStep {
+    // Protection first, fail closed: a protected cell is inert for every card type, before
+    // the void list, the filter charge or any drop roll can touch it.
+    if facts.protected {
+        return QuarryStep::Skip(SkipReason::Protected);
+    }
     if facts.near_builder {
         return QuarryStep::Skip(SkipReason::NearBuilder);
     }
@@ -734,6 +1057,23 @@ pub fn quarry_step(quarry: Quarry, facts: CellFacts) -> QuarryStep {
     QuarryStep::Harvest
 }
 
+/// `Commands.LEVEL_GAMEMASTERS`: an operator (permission level 2) may run the replacement
+/// setter, the level `/setblock` takes.
+pub const LEVEL_GAMEMASTERS: u8 = 2;
+
+/// The answer `/rftoolsbuilder replace` gives a source that may not run it. The setter
+/// rewrites what every quarry at a Builder leaves behind, at coordinates the caller chooses,
+/// so it is an administrative command and not a player one.
+pub const REPLACE_DENIED: &str = "rftoolsbuilder: this command needs permission level 2";
+
+/// Whether a command source with `permission` may set a Builder's replacement block. The
+/// console has no player (`None`) and is always allowed; a player needs
+/// [`LEVEL_GAMEMASTERS`].
+#[must_use]
+pub fn replace_permitted(permission: Option<u8>) -> bool {
+    permission.is_none_or(|level| level >= LEVEL_GAMEMASTERS)
+}
+
 impl Shape {
     /// Every shape this slice carries, in the jar's enum order.
     pub const ALL: &'static [Shape] = &[
@@ -747,6 +1087,8 @@ impl Shape {
         Shape::Torus,
         Shape::Heart,
         Shape::Cone,
+        Shape::Composition,
+        Shape::Scan,
     ];
 
     /// The jar's enum name, as `Shape.getSerializedName` writes it.
@@ -763,6 +1105,8 @@ impl Shape {
             Shape::Torus => "SHAPE_TORUS",
             Shape::Heart => "SHAPE_HEART",
             Shape::Cone => "SHAPE_CONE",
+            Shape::Composition => "SHAPE_COMPOSITION",
+            Shape::Scan => "SHAPE_SCAN",
         }
     }
 
@@ -780,6 +1124,8 @@ impl Shape {
             Shape::Torus => "Torus",
             Shape::Heart => "Heart",
             Shape::Cone => "Cone",
+            Shape::Composition => "Composition",
+            Shape::Scan => "Scan",
         }
     }
 
@@ -1095,6 +1441,10 @@ fn inside_shape(
         Shape::Prism => frame.prism(pos),
         Shape::Torus => frame.torus(pos),
         Shape::Heart => frame.heart(pos),
+        // A composition/scan card's cells come from its saved children or
+        // volume (see `CellSet` in support.rs), not from a fixed formula. On
+        // its own the card holds no cells, so a plain `contains` is empty.
+        Shape::Composition | Shape::Scan => false,
     }
 }
 
@@ -1294,6 +1644,20 @@ impl Scan {
     pub fn start(origin: [i32; 3], card: Card) -> Self {
         let min = card.min_corner(origin);
         let max = card.max_corner(origin);
+        Self {
+            card,
+            origin,
+            min,
+            max,
+            cursor: Some([min[0], max[1] - 1, min[2]]),
+        }
+    }
+
+    /// A scan over an explicit pair of corners, for a composition/scan card
+    /// whose cells come from saved data rather than a fixed formula. The
+    /// cursor starts on the topmost cell of the low corner, as [`Scan::start`].
+    #[must_use]
+    pub fn from_bounds(origin: [i32; 3], card: Card, min: [i32; 3], max: [i32; 3]) -> Self {
         Self {
             card,
             origin,
@@ -2053,6 +2417,444 @@ pub fn controller_line(at: [i32; 3], energy: u32) -> String {
     )
 }
 
+// ---------------------------------------------------------------------------
+// The shields (`modules/shield`, 0.2.11)
+// ---------------------------------------------------------------------------
+
+/// `ShieldConfiguration.shieldMaxRF` (`ldc 200000`).
+pub const SHIELD_MAX_RF: u32 = 200_000;
+/// `ShieldConfiguration.shieldRFPerTick` (`sipush 5000`).
+pub const SHIELD_RECEIVE_PER_TICK: u32 = 5_000;
+/// `ShieldConfiguration.maxShieldSize` (`sipush 256`).
+pub const SHIELD_MAX_SIZE: u32 = 256;
+/// `ShieldConfiguration.maxShieldOffset` (`sipush 128`).
+pub const SHIELD_MAX_OFFSET: u32 = 128;
+/// `ShieldConfiguration.maxShieldDimension` (`sipush 256`).
+pub const SHIELD_MAX_DIMENSION: u32 = 256;
+/// `ShieldConfiguration.maxDisjointShieldDistance` (`ldc 10000`).
+pub const SHIELD_MAX_DISJOINT: u32 = 10_000;
+/// `ShieldConfiguration.rfBase`: RF/tick for every 10 blocks of shield.
+pub const SHIELD_RF_BASE: u32 = 8;
+/// `ShieldConfiguration.rfShield`: extra RF/tick per 10 blocks in SHIELD mode.
+pub const SHIELD_RF_SHIELD: u32 = 2;
+/// `ShieldConfiguration.rfCamo`: extra RF/tick per 10 blocks in MIMIC mode.
+pub const SHIELD_RF_CAMO: u32 = 2;
+/// `ShieldConfiguration.rfDamage`: RF for one generic spike on one entity.
+pub const SHIELD_RF_DAMAGE: u32 = 1_000;
+/// `ShieldConfiguration.rfDamagePlayer`: RF for one player-type spike.
+pub const SHIELD_RF_DAMAGE_PLAYER: u32 = 2_000;
+/// `ShieldConfiguration.damage`: health taken by one spike at damage factor 1.
+pub const SHIELD_DAMAGE: f32 = 5.0;
+
+/// The jar's `DamageTypeMode`: two modes, generic and player. Each names a
+/// vanilla damage type; the jar registers no custom `damage_type` data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShieldMode {
+    Generic,
+    Player,
+}
+
+impl ShieldMode {
+    /// The mode's serialized name (`DamageTypeMode.getSerializedName`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::Player => "player",
+        }
+    }
+
+    /// The vanilla damage type passed to `EntityRef::hurt`.
+    #[must_use]
+    pub fn damage_type(self) -> &'static str {
+        match self {
+            Self::Generic => "minecraft:generic",
+            Self::Player => "minecraft:player",
+        }
+    }
+
+    /// Parse a command's mode word; an unknown word means the jar's first
+    /// constant (generic), as an enum's `fromName` lookup falls back.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "generic" => Some(Self::Generic),
+            "player" => Some(Self::Player),
+            _ => None,
+        }
+    }
+}
+
+/// `ShieldProjectorTileEntity.calculateRfPerTick`: 0 when the shield is off,
+/// otherwise `rfBase * n / 10 + rfShield * n / 10` with
+/// `n = max(blocks - 50, 10)` (SHIELD rendering; MIMIC uses `rfCamo`).
+#[must_use]
+pub fn shield_rf_per_tick(blocks: u32, active: bool) -> u32 {
+    if !active {
+        return 0;
+    }
+    let n = blocks.saturating_sub(50).max(10);
+    SHIELD_RF_BASE * n / 10 + SHIELD_RF_SHIELD * n / 10
+}
+
+/// `applyDamageToEntity`'s RF cost before the energy check:
+/// `(int)(rfPerSpike * costFactor * (4 - infused) / 4)`.
+#[must_use]
+pub fn shield_spike_rf(mode: ShieldMode, infused: f32, cost_factor: f32) -> u32 {
+    let base = match mode {
+        ShieldMode::Generic => SHIELD_RF_DAMAGE,
+        ShieldMode::Player => SHIELD_RF_DAMAGE_PLAYER,
+    };
+    ((base as f32 * cost_factor * (4.0 - infused) / 4.0) as i32).max(0) as u32
+}
+
+/// `applyDamageToEntity`'s damage: `5.0 * damageFactor * (1 + infused / 2)`.
+#[must_use]
+pub fn shield_spike_damage(damage_factor: f32, infused: f32) -> f32 {
+    SHIELD_DAMAGE * damage_factor * (1.0 + infused / 2.0)
+}
+
+/// The jar's tick refuses to act when the buffer cannot pay `rfPerTick`.
+#[must_use]
+pub fn shield_powered(energy: u32, rf_per_tick: u32) -> bool {
+    rf_per_tick > 0 && energy >= rf_per_tick
+}
+
+/// The AABB of a composed cell box, passed to `LevelRef::entities_in`. The
+/// upper bound is exclusive (the cell centre plus one), so a three-cell span
+/// around the projector is the box `[c - r, c + r + 1]` on each axis.
+#[must_use]
+pub fn shield_volume(center: [i32; 3], radius: i32) -> ([f64; 3], [f64; 3]) {
+    let r = radius.max(0);
+    (
+        std::array::from_fn(|i| (center[i] - r) as f64),
+        std::array::from_fn(|i| (center[i] + r + 1) as f64),
+    )
+}
+
+/// A projector's state, as the byte-stable `/shieldstatus` line prints it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShieldStatus {
+    pub at: [i32; 3],
+    pub mode: ShieldMode,
+    pub cells: u32,
+    pub active: bool,
+    pub energy: u32,
+    pub hits: u32,
+    pub last_damage: f32,
+}
+
+/// The byte-stable shield readout.
+#[must_use]
+pub fn shield_line(s: &ShieldStatus) -> String {
+    format!(
+        "Shield Projector at {} {} {}: composed {} cells, {}, {}, {} hits x {:.1}, {}/{} FE",
+        s.at[0],
+        s.at[1],
+        s.at[2],
+        s.cells,
+        s.mode.as_str(),
+        if s.active { "active" } else { "off" },
+        s.hits,
+        s.last_damage,
+        s.energy,
+        SHIELD_MAX_RF
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The space chamber (slice 12): copy / move / swap
+// ---------------------------------------------------------------------------
+
+/// The jar's `BuilderMode` (`modules/builder/blocks/BuilderMode`): five modes,
+/// with `getSerializedName()` returning the `name` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChamberMode {
+    Copy,
+    Move,
+    Swap,
+    Back,
+    Collect,
+}
+
+impl ChamberMode {
+    /// Parse the jar's serialized names.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "Copy" | "copy" => Some(Self::Copy),
+            "Move" | "move" => Some(Self::Move),
+            "Swap" | "swap" => Some(Self::Swap),
+            "Back" | "back" => Some(Self::Back),
+            "Collect" | "collect" => Some(Self::Collect),
+            _ => None,
+        }
+    }
+
+    /// The jar's `getSerializedName()` / HUD word.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Copy => "Copy",
+            Self::Move => "Move",
+            Self::Swap => "Swap",
+            Self::Back => "Back",
+            Self::Collect => "Collect",
+        }
+    }
+}
+
+/// `BuilderConfiguration.builderRfPerOperation`, the chamber's per-cell base cost.
+pub const CHAMBER_RF_PER_CELL: u32 = 500;
+
+/// `copyBlock`'s cost: `(int)(builderRfPerOperation * dimensionCost *
+/// (4 - infused) / 4)`. Only the same-dimension, un-infused case is carried, so
+/// the cost is the jar's 500 FE a cell.
+pub fn chamber_cost(infused: f32) -> u32 {
+    (CHAMBER_RF_PER_CELL as f32 * (4.0 - infused) / 4.0) as u32
+}
+
+/// The jar's `sourceToDest`: rotate a cell about the projection's centre, then
+/// offset it. This package carries the identity rotation (`ROTATE_0`), so the
+/// rotation is a no-op and the offset is the projection the controller stores.
+pub fn source_to_dest(pos: [i32; 3], offset: [i32; 3]) -> [i32; 3] {
+    [pos[0] + offset[0], pos[1] + offset[1], pos[2] + offset[2]]
+}
+
+/// The jar's `SupportBlock.SupportStatus` (`ok` / `warn` / `error`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SupportStatus {
+    Ok,
+    Warn,
+    Error,
+}
+
+impl SupportStatus {
+    /// The block state's serialized value.
+    pub fn serialized(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// The jar's `SupportStatus.max`: the worst of two observations wins.
+    pub fn max(a: Self, b: Self) -> Self {
+        a.max(b)
+    }
+}
+
+/// What a chamber mode does to the source volume and its entities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChamberPlan {
+    /// Move/Swap clear the source cells to air; Copy leaves them.
+    pub clear_source: bool,
+    /// Move/Swap carry the entities in the volume to the destination; Copy does not.
+    pub move_entities: bool,
+    /// Swap writes the destination's old blocks back into the source.
+    pub swap: bool,
+}
+
+/// The jar's mode dispatch for the chamber. `Back` and `Collect` are named in
+/// `BuilderMode` but have no destination-side repository in this package, so
+/// they are refused rather than carried.
+pub fn chamber_plan(mode: ChamberMode) -> Option<ChamberPlan> {
+    match mode {
+        ChamberMode::Copy => Some(ChamberPlan {
+            clear_source: false,
+            move_entities: false,
+            swap: false,
+        }),
+        ChamberMode::Move => Some(ChamberPlan {
+            clear_source: true,
+            move_entities: true,
+            swap: false,
+        }),
+        ChamberMode::Swap => Some(ChamberPlan {
+            clear_source: false,
+            move_entities: true,
+            swap: true,
+        }),
+        ChamberMode::Back | ChamberMode::Collect => None,
+    }
+}
+
+/// The byte-stable readout of the last chamber operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ChamberStatus {
+    pub at: [i32; 3],
+    pub mode: ChamberMode,
+    pub cells: u32,
+    pub offset: [i32; 3],
+    pub energy: u32,
+    pub acted: u32,
+}
+
+/// Rewrite of the jar's chamber HUD line as one parseable status.
+pub fn chamber_line(s: &ChamberStatus) -> String {
+    format!(
+        "Space Chamber Controller at {} {} {}: {} mode, {} cells, offset {} {} {}, \
+         {} acted, {} FE",
+        s.at[0],
+        s.at[1],
+        s.at[2],
+        s.mode.name(),
+        s.cells,
+        s.offset[0],
+        s.offset[1],
+        s.offset[2],
+        s.acted,
+        s.energy
+    )
+}
+
+// --- the progress HUD (gap 13, 0.2.14) -------------------------------------
+//
+// The jar's `updateHilight` / `IHudSupport` / `BuilderRenderer` draw the
+// Builder's progress as a world overlay. This package has no GUI or renderer of
+// the jar's own; it draws one HUD layer with the SDK's stamped `native_text` /
+// `native_fill` instead. The overlay is a bar with one segment per cell, filled
+// for the cells the pass has acted on: every number here is the Builder's own
+// saved progress, which `/rftoolsbuilder status` prints too, so the bar can be
+// checked against that readout in game.
+
+/// The layer registered with `register_gui_layers` (`<mod id>:<path>`).
+pub const HUD_LAYER: &str = "rftoolsbuilder:progress";
+/// The bar shows at most this many segments (a card holds up to 50,000,000 cells).
+pub const HUD_MAX_SEGMENTS: usize = 64;
+/// The fill colour: magenta, which the arena's stone/void scene never carries.
+pub const HUD_FILL_ARGB: u32 = 0xFFFF_00FF;
+/// The empty-track colour: dim blue-gray, distinct from the fill and the scene.
+pub const HUD_TRACK_ARGB: u32 = 0xFF_20_20_40;
+/// The HUD bar's box in GUI pixels: x, y, width, height.
+pub const HUD_BAR: [f32; 4] = [20.0, 20.0, 256.0, 12.0];
+
+/// The Builder progress the HUD paints, read from the block entity's update tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HudProgress {
+    pub cells: u64,
+    pub placed: u64,
+    pub skipped: u64,
+    pub done: bool,
+}
+
+/// The filled fraction of the bar, for the text readout and the unit tests.
+pub fn hud_fill(cells: u64, placed: u64) -> f32 {
+    if cells == 0 {
+        0.0
+    } else {
+        (placed.min(cells) as f32) / (cells as f32)
+    }
+}
+
+/// The number of segments the bar draws: one per cell, capped at the budget.
+pub fn hud_segments(cells: u64) -> usize {
+    (cells as usize).min(HUD_MAX_SEGMENTS)
+}
+
+/// How many of the drawn segments are filled, scaled down for a capped bar.
+pub fn hud_filled_segments(cells: u64, placed: u64) -> usize {
+    if cells == 0 {
+        0
+    } else {
+        let acted = placed.min(cells);
+        let segments = hud_segments(cells) as u64;
+        acted.saturating_mul(segments).div_ceil(cells) as usize
+    }
+}
+
+/// The colour of segment `index`: fill for an acted cell, track otherwise.
+pub fn hud_colour(index: usize, cells: u64, placed: u64) -> u32 {
+    if index < hud_filled_segments(cells, placed) {
+        HUD_FILL_ARGB
+    } else {
+        HUD_TRACK_ARGB
+    }
+}
+
+/// The byte-stable words drawn above the bar, so the overlay names the numbers
+/// the bar encodes rather than being an unreadable strip of colour.
+pub fn hud_line(p: &HudProgress) -> String {
+    let head = format!("Builder {}/{} cells", p.placed.min(p.cells), p.cells);
+    if p.cells == 0 {
+        return format!("{head}, no card");
+    }
+    if !p.done {
+        return format!("{head}, building");
+    }
+    if p.skipped == 0 {
+        format!("{head}, scan complete")
+    } else {
+        format!("{head}, {} skipped, scan complete", p.skipped)
+    }
+}
+
+// --- the in-world hilight overlay boxes (slice 15, 0.2.15) -----------------
+//
+// The jar's `updateHilight` / advancing `BuilderRenderer` draw boxes in the
+// world around the cells a pass is working on. This package has no jar
+// renderer, so it draws one world-space wireframe box per acted cell through
+// the SDK's stamped world-geometry hook (`render_level_stage` +
+// `WorldDrawContext::lines`), above the Builder under the crosshair. The count
+// is the same saved progress `/status` and the slice-14 HUD print: the boxes
+// are a world-space view of that number, not a second source of truth.
+
+/// The declared hilight colour: opaque cyan. The arena's stone/void scene and
+/// the HUD's magenta bar carry none of it, so every cyan pixel in a captured
+/// frame belongs to a hilight box.
+pub const HILIGHT_ARGB: u32 = 0xFF00_FFFF;
+/// At most this many boxes are drawn (a card holds up to 50,000,000 cells).
+pub const HILIGHT_MAX_BOXES: usize = HUD_MAX_SEGMENTS;
+/// Boxes per row of the grid above the Builder.
+pub const HILIGHT_COLS: usize = 8;
+/// World-space distance between neighbouring box centres, in blocks. A tight
+/// grid keeps all 64 boxes on screen for a player standing at the machine, so
+/// the submitted area grows exactly linearly with the acted-cell count.
+pub const HILIGHT_STEP: f64 = 0.3;
+/// Half-width of one box's square, in blocks.
+pub const HILIGHT_HALF: f64 = 0.12;
+/// How far above the crosshair Builder's lower corner the grid starts, in
+/// blocks. One block puts the first row at the machine's own level, where a
+/// player aiming at the Builder can see it.
+pub const HILIGHT_LIFT: f64 = 0.5;
+
+/// How many boxes to submit: one per acted cell, capped at the budget and
+/// never more than the box itself holds.
+pub fn hilight_box_count(cells: u64, placed: u64) -> usize {
+    if cells == 0 {
+        0
+    } else {
+        (placed.min(cells) as usize).min(HILIGHT_MAX_BOXES)
+    }
+}
+
+/// The four edges (as eight endpoints, two per edge) of box `index`'s flat
+/// square, in world space, floating above the Builder at `anchor`. Boxes sit
+/// in rows of [`HILIGHT_COLS`] and never overlap, so the submitted area grows
+/// linearly with the number of boxes and the pixel count can be compared with
+/// the `/status` readout. All coordinates are finite and camera-independent.
+pub fn hilight_box_edges(index: usize, anchor: [f64; 3]) -> [[f64; 3]; 8] {
+    let col = (index % HILIGHT_COLS) as f64;
+    let row = (index / HILIGHT_COLS) as f64;
+    let cx = anchor[0] + 0.5 + (col - (HILIGHT_COLS as f64 - 1.0) / 2.0) * HILIGHT_STEP;
+    let cy = anchor[1] + HILIGHT_LIFT - row * HILIGHT_STEP;
+    let cz = anchor[2] + 0.5;
+    let h = HILIGHT_HALF;
+    let top_left = [cx - h, cy + h, cz];
+    let bottom_left = [cx - h, cy - h, cz];
+    let bottom_right = [cx + h, cy - h, cz];
+    let top_right = [cx + h, cy + h, cz];
+    [
+        top_left,
+        bottom_left,
+        bottom_left,
+        bottom_right,
+        bottom_right,
+        top_right,
+        top_right,
+        top_left,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2372,8 +3174,16 @@ mod tests {
         assert_eq!(Shape::parse("sphere"), Some(Shape::Sphere));
         assert_eq!(Shape::parse("heart"), Some(Shape::Heart));
         assert_eq!(Shape::parse("nonsense"), None);
-        assert_eq!(Shape::parse("SHAPE_COMPOSITION"), None, "not carried");
-        assert_eq!(Shape::parse("SHAPE_SCAN"), None, "not carried");
+        assert_eq!(
+            Shape::parse("SHAPE_COMPOSITION"),
+            Some(Shape::Composition),
+            "carried from 0.2.13"
+        );
+        assert_eq!(
+            Shape::parse("SHAPE_SCAN"),
+            Some(Shape::Scan),
+            "carried from 0.2.13"
+        );
         assert_eq!(Shape::Box.id(), "SHAPE_BOX");
         assert_eq!(Shape::Box.description(), "Box");
         assert_eq!(Rotation::parse("0"), Some(Rotation::None));
@@ -2842,6 +3652,7 @@ mod tests {
             is_replacement,
             voided,
             filter_passes: true,
+            protected: false,
         };
         // The jar's order: the Builder's own 3x3x3, then air, then an unbreakable block,
         // then the replacement block (a non-clearing card only), then the void list.
@@ -2900,6 +3711,7 @@ mod tests {
             is_replacement: false,
             voided: false,
             filter_passes,
+            protected: false,
         };
         // `commonQuarryBlock` tests `filterCache` on the clone stack after its own early
         // guards (bytecode 298..351); a rejected block is `skip(data)` — it stays in place
@@ -2932,6 +3744,7 @@ mod tests {
             is_replacement: false,
             voided: true,
             filter_passes: false,
+            protected: false,
         };
         // Bytecode order: filterCache.test at 298..351, cachedVoidableBlocks at 385, then the
         // drop roll. A denied block is skipped — never voided, and never handing out drops.
@@ -2953,6 +3766,132 @@ mod tests {
     }
 
     #[test]
+    fn a_protected_cell_is_skipped_before_any_drop_or_write() {
+        let normal = QUARRY_TYPES[0].1;
+        let base = CellFacts {
+            near_builder: false,
+            air: false,
+            destroy_speed: 2.0,
+            is_replacement: false,
+            voided: false,
+            filter_passes: true,
+            protected: true,
+        };
+        // A protected cell (outside the world border, or outside the world's bounds: the
+        // pin's `cell_protected` predicate) is inert for every card type: no drop is rolled
+        // and no block is written, whoever asks.
+        for quarry in [normal, Quarry::VOID] {
+            assert_eq!(
+                quarry_step(quarry, base),
+                QuarryStep::Skip(SkipReason::Protected),
+                "{quarry:?} over a protected cell"
+            );
+        }
+        // Protection wins over the void list and over a filter rejection too, so a protected
+        // cell is never charged the filter skip price either.
+        assert_eq!(
+            quarry_step(
+                normal,
+                CellFacts {
+                    voided: true,
+                    filter_passes: false,
+                    ..base
+                }
+            ),
+            QuarryStep::Skip(SkipReason::Protected)
+        );
+        // Unprotected, the same cell harvests as before.
+        assert_eq!(
+            quarry_step(
+                normal,
+                CellFacts {
+                    protected: false,
+                    ..base
+                }
+            ),
+            QuarryStep::Harvest
+        );
+    }
+
+    #[test]
+    fn every_quarry_skip_is_inert_for_the_void_card_too() {
+        // The void card shares the quarry's write path, so every `Skip` reason must stay a
+        // skip for it as well: a void card over bedrock, its own replacement or its own
+        // Builder's box writes nothing and collects nothing — it does not void the cell.
+        let base = CellFacts {
+            near_builder: false,
+            air: false,
+            destroy_speed: 2.0,
+            is_replacement: false,
+            voided: false,
+            filter_passes: true,
+            protected: false,
+        };
+        for (facts, want) in [
+            (
+                CellFacts {
+                    near_builder: true,
+                    ..base
+                },
+                QuarryStep::Skip(SkipReason::NearBuilder),
+            ),
+            (
+                CellFacts { air: true, ..base },
+                QuarryStep::Skip(SkipReason::Empty),
+            ),
+            (
+                CellFacts {
+                    destroy_speed: -1.0,
+                    ..base
+                },
+                QuarryStep::Skip(SkipReason::Unbreakable),
+            ),
+            (
+                CellFacts {
+                    is_replacement: true,
+                    ..base
+                },
+                QuarryStep::Skip(SkipReason::Replacement),
+            ),
+            (
+                CellFacts {
+                    filter_passes: false,
+                    ..base
+                },
+                QuarryStep::Skip(SkipReason::Filtered),
+            ),
+            (
+                CellFacts {
+                    protected: true,
+                    ..base
+                },
+                QuarryStep::Skip(SkipReason::Protected),
+            ),
+        ] {
+            assert_eq!(quarry_step(Quarry::VOID, facts), want, "{facts:?}");
+        }
+        // And a breakable, unprotected cell still voids.
+        assert_eq!(quarry_step(Quarry::VOID, base), QuarryStep::Void);
+    }
+
+    #[test]
+    fn only_an_operator_may_set_the_replacement_block() {
+        // `/rftoolsbuilder replace` rewrites what every quarry here leaves behind, at
+        // coordinates the caller chooses: an administrative setter at gamemaster level, like
+        // `/setblock`. The console (no player) may run it; a player needs level 2 or more.
+        assert!(replace_permitted(None), "the console has no player");
+        assert!(!replace_permitted(Some(0)), "a survival player");
+        assert!(!replace_permitted(Some(1)), "below gamemasters");
+        assert!(replace_permitted(Some(2)), "an operator");
+        assert!(replace_permitted(Some(4)), "a server owner");
+        assert_eq!(LEVEL_GAMEMASTERS, 2);
+        assert!(
+            REPLACE_DENIED.contains("permission level 2"),
+            "the refusal names the level it needs: {REPLACE_DENIED}"
+        );
+    }
+
+    #[test]
     fn the_proved_filter_rule_decides_the_quarry_path_by_id_and_tag() {
         let deny_stone = Filter {
             mode: FilterMode::Deny,
@@ -2965,6 +3904,7 @@ mod tests {
             is_replacement: false,
             voided: false,
             filter_passes: true,
+            protected: false,
         };
         let decide = |filter_passes| {
             quarry_step(
@@ -3033,6 +3973,7 @@ mod tests {
             is_replacement,
             voided: false,
             filter_passes: true,
+            protected: false,
         };
         // The jar's voidBlock keeps the same early guards as the quarry: its own 3x3x3, air,
         // an unbreakable block and the replacement it left on a previous pass.
@@ -3739,5 +4680,398 @@ mod tests {
             controller_line([9, 100, 10], 100_000),
             "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move"
         );
+    }
+
+    // --- the shields (0.2.11) ---------------------------------------------
+
+    #[test]
+    fn the_shields_config_numbers_are_the_jars_own() {
+        assert_eq!(SHIELD_MAX_RF, 200_000);
+        assert_eq!(SHIELD_RECEIVE_PER_TICK, 5_000);
+        assert_eq!(SHIELD_MAX_SIZE, 256);
+        assert_eq!(SHIELD_MAX_OFFSET, 128);
+        assert_eq!(SHIELD_MAX_DIMENSION, 256);
+        assert_eq!(SHIELD_MAX_DISJOINT, 10_000);
+        assert_eq!(SHIELD_RF_BASE, 8);
+        assert_eq!(SHIELD_RF_SHIELD, 2);
+        assert_eq!(SHIELD_RF_CAMO, 2);
+        assert_eq!(SHIELD_RF_DAMAGE, 1_000);
+        assert_eq!(SHIELD_RF_DAMAGE_PLAYER, 2_000);
+        assert_eq!(SHIELD_DAMAGE, 5.0);
+    }
+
+    #[test]
+    fn rf_per_tick_is_ten_for_a_27_cell_shield_and_zero_when_inactive() {
+        assert_eq!(shield_rf_per_tick(27, true), 10);
+        assert_eq!(shield_rf_per_tick(27, false), 0);
+        assert_eq!(shield_rf_per_tick(49, true), 10);
+        assert_eq!(shield_rf_per_tick(50, true), 10);
+        assert_eq!(shield_rf_per_tick(150, true), 100);
+    }
+
+    #[test]
+    fn a_spike_costs_the_jars_rf_and_does_its_damage_at_infusion_zero() {
+        assert_eq!(shield_spike_rf(ShieldMode::Generic, 0.0, 1.0), 1_000);
+        assert_eq!(shield_spike_rf(ShieldMode::Player, 0.0, 1.0), 2_000);
+        assert_eq!(shield_spike_rf(ShieldMode::Generic, 2.0, 1.0), 500);
+        assert_eq!(shield_spike_damage(1.0, 0.0), 5.0);
+        assert_eq!(shield_spike_damage(1.0, 2.0), 10.0);
+    }
+
+    #[test]
+    fn an_unpowered_shield_damages_nothing() {
+        assert!(!shield_powered(0, 10));
+        assert!(!shield_powered(9, 10));
+        assert!(shield_powered(10, 10));
+        assert!(!shield_powered(100, 0));
+    }
+
+    #[test]
+    fn the_shield_volume_covers_the_composed_cells() {
+        assert_eq!(
+            shield_volume([10, 100, 10], 1),
+            ([9.0, 99.0, 9.0], [12.0, 102.0, 12.0])
+        );
+    }
+
+    #[test]
+    fn the_shield_readout_names_the_mode_cells_and_energy() {
+        let line = shield_line(&ShieldStatus {
+            at: [10, 100, 10],
+            mode: ShieldMode::Generic,
+            cells: 27,
+            active: true,
+            energy: 200_000,
+            hits: 3,
+            last_damage: 5.0,
+        });
+        assert_eq!(
+            line,
+            "Shield Projector at 10 100 10: composed 27 cells, generic, active, 3 hits x 5.0, \
+             200000/200000 FE"
+        );
+    }
+
+    #[test]
+    fn the_chamber_modes_are_the_jars_five_builder_modes() {
+        assert_eq!(ChamberMode::parse("copy"), Some(ChamberMode::Copy));
+        assert_eq!(ChamberMode::parse("Move"), Some(ChamberMode::Move));
+        assert_eq!(ChamberMode::parse("swap"), Some(ChamberMode::Swap));
+        assert_eq!(ChamberMode::parse("back"), Some(ChamberMode::Back));
+        assert_eq!(ChamberMode::parse("collect"), Some(ChamberMode::Collect));
+        assert_eq!(ChamberMode::parse("copies"), None);
+        let names: Vec<&str> = [
+            ChamberMode::Copy,
+            ChamberMode::Move,
+            ChamberMode::Swap,
+            ChamberMode::Back,
+            ChamberMode::Collect,
+        ]
+        .iter()
+        .map(|m| m.name())
+        .collect();
+        assert_eq!(names, ["Copy", "Move", "Swap", "Back", "Collect"]);
+    }
+
+    #[test]
+    fn the_chamber_cell_cost_is_the_jars_five_hundred_at_infusion_zero() {
+        assert_eq!(CHAMBER_RF_PER_CELL, 500);
+        assert_eq!(chamber_cost(0.0), 500);
+        // The jar's `(4 - infused) / 4` factor, not the quarry's `(3 - infused) / 3`.
+        assert_eq!(chamber_cost(1.0), 375);
+        assert_eq!(chamber_cost(4.0), 0);
+        assert_eq!(chamber_cost(0.0) * 27, 13_500);
+    }
+
+    #[test]
+    fn source_to_dest_is_the_jars_rotate_then_offset() {
+        assert_eq!(source_to_dest([3, 4, 5], [6, 0, 0]), [9, 4, 5]);
+        assert_eq!(source_to_dest([3, 4, 5], [0, -2, 7]), [3, 2, 12]);
+        // The identity rotation leaves the source unchanged when the offset is zero.
+        assert_eq!(source_to_dest([3, 4, 5], [0, 0, 0]), [3, 4, 5]);
+    }
+
+    #[test]
+    fn the_support_status_max_is_error_over_warn_over_ok() {
+        assert_eq!(SupportStatus::Ok.serialized(), "ok");
+        assert_eq!(SupportStatus::Warn.serialized(), "warn");
+        assert_eq!(SupportStatus::Error.serialized(), "error");
+        assert_eq!(
+            SupportStatus::max(SupportStatus::Ok, SupportStatus::Warn),
+            SupportStatus::Warn
+        );
+        assert_eq!(
+            SupportStatus::max(SupportStatus::Warn, SupportStatus::Error),
+            SupportStatus::Error
+        );
+        assert_eq!(
+            SupportStatus::max(SupportStatus::Error, SupportStatus::Ok),
+            SupportStatus::Error
+        );
+    }
+
+    #[test]
+    fn copy_keeps_the_source_while_move_clears_it_and_swap_exchanges() {
+        let copy = chamber_plan(ChamberMode::Copy).expect("copy is carried");
+        assert!(!copy.clear_source);
+        assert!(!copy.move_entities);
+        assert!(!copy.swap);
+        let move_plan = chamber_plan(ChamberMode::Move).expect("move is carried");
+        assert!(move_plan.clear_source);
+        assert!(move_plan.move_entities);
+        assert!(!move_plan.swap);
+        let swap = chamber_plan(ChamberMode::Swap).expect("swap is carried");
+        assert!(!swap.clear_source);
+        assert!(swap.move_entities);
+        assert!(swap.swap);
+        // No destination-side repository in this package: the two GUI-only modes are refused.
+        assert_eq!(chamber_plan(ChamberMode::Back), None);
+        assert_eq!(chamber_plan(ChamberMode::Collect), None);
+    }
+
+    #[test]
+    fn the_chamber_readout_is_byte_stable() {
+        let line = chamber_line(&ChamberStatus {
+            at: [10, 101, 12],
+            mode: ChamberMode::Move,
+            cells: 27,
+            offset: [6, 0, 0],
+            energy: 986_500,
+            acted: 27,
+        });
+        assert_eq!(
+            line,
+            "Space Chamber Controller at 10 101 12: Move mode, 27 cells, offset 6 0 0, \
+             27 acted, 986500 FE"
+        );
+    }
+
+    // --- composer / projector / scanner (0.2.13, gap 6) --------------------
+
+    fn box_child(offset: [i32; 3], operation: ShapeOperation) -> CompositionChild {
+        CompositionChild {
+            card: Card {
+                shape: Shape::Box,
+                solid: true,
+                dimension: [3, 3, 3],
+                offset,
+                ..Card::default()
+            },
+            operation,
+        }
+    }
+
+    #[test]
+    fn the_composition_union_overlaps_two_child_boxes() {
+        // The jar's `FormulaComposition.isInside` combines children by UNION.
+        // Two centred 3x3x3 boxes whose offsets differ by 2 share one 3x3 face
+        // (9 cells): 27 + 27 - 9 = 45. Offsets 0 and 3 are disjoint (54), so the
+        // 45-cell contract fixes the geometry the in-game rig must author.
+        let union = composition_cells(&[
+            box_child([0, 0, 0], ShapeOperation::Union),
+            box_child([2, 0, 0], ShapeOperation::Union),
+        ]);
+        assert_eq!(union.len(), 45, "27 + 27 - 9 overlap");
+        let shared = composition_shared(&[
+            box_child([0, 0, 0], ShapeOperation::Union),
+            box_child([2, 0, 0], ShapeOperation::Union),
+        ]);
+        assert_eq!(shared, 9, "the two boxes share one 3x3 face");
+        assert_eq!(union.min(), Some([-1, -1, -1]));
+        assert_eq!(union.max(), Some([4, 2, 2]), "exclusive high corner");
+        let disjoint = composition_cells(&[
+            box_child([0, 0, 0], ShapeOperation::Union),
+            box_child([3, 0, 0], ShapeOperation::Union),
+        ]);
+        assert_eq!(disjoint.len(), 54, "offsets 0 and 3 are disjoint");
+    }
+
+    #[test]
+    fn subtract_and_intersect_change_the_union() {
+        let first = box_child([0, 0, 0], ShapeOperation::Union);
+        let second = box_child([2, 0, 0], ShapeOperation::Subtract);
+        assert_eq!(
+            composition_cells(&[first, second]).len(),
+            18,
+            "the second child removes the shared 9 cells from the first"
+        );
+        let first = box_child([0, 0, 0], ShapeOperation::Union);
+        let second = box_child([2, 0, 0], ShapeOperation::Intersect);
+        assert_eq!(
+            composition_cells(&[first, second]).len(),
+            9,
+            "an intersection keeps only the shared face"
+        );
+    }
+
+    #[test]
+    fn the_composition_shapes_are_named_and_byte_stable() {
+        assert_eq!(Shape::parse("SHAPE_COMPOSITION"), Some(Shape::Composition));
+        assert_eq!(Shape::parse("SHAPE_SCAN"), Some(Shape::Scan));
+        assert_eq!(Shape::Composition.id(), "SHAPE_COMPOSITION");
+        assert_eq!(Shape::Composition.description(), "Composition");
+        assert_eq!(Shape::Scan.id(), "SHAPE_SCAN");
+        assert_eq!(Shape::Scan.description(), "Scan");
+        assert_eq!(
+            composition_line([10, 101, 12], 45, 45, true),
+            "Builder at 10 101 12: Composition, 45 cells, 45 placed, scan complete"
+        );
+        assert_eq!(
+            scan_line([10, 101, 12], 27, 27, true),
+            "Builder at 10 101 12: Scan, 27 cells, 27 placed, scan complete"
+        );
+    }
+
+    #[test]
+    fn a_scan_volume_replays_exactly_its_cells() {
+        // A known 27-stone volume, written relative to the scanning Builder.
+        let volume: Vec<ScanCell> = (0..3)
+            .flat_map(|x| {
+                (0..3).flat_map(move |y| {
+                    (0..3).map(move |z| ScanCell {
+                        relative: [x, y, z],
+                        block: "minecraft:stone".to_owned(),
+                    })
+                })
+            })
+            .collect();
+        let cells = scan_cells(&volume);
+        assert_eq!(cells.len(), 27);
+        assert_eq!(cells.min(), Some([0, 0, 0]));
+        assert_eq!(cells.max(), Some([3, 3, 3]));
+        assert!(cells.contains([1, 1, 1]));
+        assert!(!cells.contains([3, 0, 0]), "the high corner is exclusive");
+    }
+
+    #[test]
+    fn a_scan_cell_round_trips_through_its_saved_form() {
+        let cell = ScanCell {
+            relative: [-3, 2, 7],
+            block: "minecraft:stone".to_owned(),
+        };
+        let saved = scan_cell_key(&cell);
+        let read = scan_cell_from_key(&saved).expect("a saved scan cell reads back");
+        assert_eq!(read, cell);
+        assert_eq!(saved, "-3,2,7,minecraft:stone");
+        assert_eq!(scan_cell_from_key("garbage"), None);
+    }
+
+    #[test]
+    fn hud_fill_is_the_placed_fraction_of_the_cells() {
+        assert!(
+            (hud_fill(27, 24) - 24.0 / 27.0).abs() < 1e-6,
+            "24 of 27 cells"
+        );
+        assert_eq!(hud_fill(27, 0), 0.0);
+        assert_eq!(hud_fill(27, 27), 1.0);
+        assert_eq!(
+            hud_fill(27, 100),
+            1.0,
+            "a stalled count cannot exceed the box"
+        );
+        assert_eq!(hud_fill(0, 5), 0.0, "a cardless Builder has no bar");
+    }
+
+    #[test]
+    fn hud_segments_are_one_per_cell_capped_at_the_bar_budget() {
+        assert_eq!(hud_segments(0), 0);
+        assert_eq!(hud_segments(1), 1);
+        assert_eq!(hud_segments(27), 27);
+        assert_eq!(hud_segments(200), HUD_MAX_SEGMENTS);
+    }
+
+    #[test]
+    fn hud_segment_colours_follow_the_pass_progress() {
+        // A 3x3x3 pass with 24 acted cells fills segments 0..24 and leaves the
+        // other three as track; the magenta count is exactly the placed count.
+        let filled: Vec<u32> = (0..27).map(|i| hud_colour(i, 27, 24)).collect();
+        assert_eq!(filled.iter().filter(|&&c| c == HUD_FILL_ARGB).count(), 24);
+        assert_eq!(filled.iter().filter(|&&c| c == HUD_TRACK_ARGB).count(), 3);
+        assert_eq!(hud_colour(23, 27, 24), HUD_FILL_ARGB);
+        assert_eq!(hud_colour(24, 27, 24), HUD_TRACK_ARGB);
+        // A capped bar scales the same 100-of-200 progress to 32 of 64 cells.
+        assert_eq!(hud_filled_segments(200, 100), 32);
+        assert_eq!(hud_colour(31, 200, 100), HUD_FILL_ARGB);
+        assert_eq!(hud_colour(32, 200, 100), HUD_TRACK_ARGB);
+        assert_eq!(hud_filled_segments(0, 5), 0);
+    }
+
+    #[test]
+    fn hud_line_names_the_same_numbers_the_status_readout_prints() {
+        assert_eq!(
+            hud_line(&HudProgress {
+                cells: 27,
+                placed: 24,
+                skipped: 3,
+                done: true
+            }),
+            "Builder 24/27 cells, 3 skipped, scan complete"
+        );
+        assert_eq!(
+            hud_line(&HudProgress {
+                cells: 27,
+                placed: 0,
+                skipped: 0,
+                done: false
+            }),
+            "Builder 0/27 cells, building"
+        );
+        assert_eq!(
+            hud_line(&HudProgress {
+                cells: 0,
+                placed: 0,
+                skipped: 0,
+                done: false
+            }),
+            "Builder 0/0 cells, no card"
+        );
+    }
+
+    #[test]
+    fn the_hilight_colour_is_a_declared_cyan_absent_from_the_arena() {
+        assert_eq!(HILIGHT_ARGB, 0xFF00_FFFF);
+        assert_ne!(HILIGHT_ARGB, HUD_FILL_ARGB, "distinct from the HUD bar");
+    }
+
+    #[test]
+    fn one_hilight_box_is_drawn_per_acted_cell_capped_at_the_budget() {
+        assert_eq!(
+            hilight_box_count(0, 5),
+            0,
+            "a cardless Builder has no boxes"
+        );
+        assert_eq!(hilight_box_count(27, 9), 9);
+        assert_eq!(hilight_box_count(27, 27), 27);
+        assert_eq!(hilight_box_count(27, 100), 27, "no more boxes than cells");
+        assert_eq!(hilight_box_count(200, 50), 50, "under the budget");
+        assert_eq!(
+            hilight_box_count(200, 100),
+            HILIGHT_MAX_BOXES,
+            "capped at 64"
+        );
+        assert_eq!(hilight_box_count(200, 200), HILIGHT_MAX_BOXES);
+    }
+
+    #[test]
+    fn hilight_boxes_are_distinct_coplanar_squares_above_the_builder() {
+        let anchor = [10.0, 64.0, -7.0];
+        let a = hilight_box_edges(0, anchor);
+        let b = hilight_box_edges(1, anchor);
+        assert_eq!(a.len(), 8, "four edges, two endpoints each");
+        assert!(a.iter().all(|p| p[2] == anchor[2] + 0.5), "a flat square");
+        assert!(
+            (((a[0][0] - b[0][0]).abs() - HILIGHT_STEP).abs() < 1e-9),
+            "consecutive boxes are one step apart"
+        );
+        assert!(
+            ((a[3][0] - a[0][0] - 2.0 * HILIGHT_HALF).abs() < 1e-9),
+            "the square's width is twice its half-extent"
+        );
+        let second_row = hilight_box_edges(HILIGHT_COLS, anchor);
+        assert!(
+            second_row[0][1] < a[0][1],
+            "the ninth box starts a row below"
+        );
+        assert!(a.iter().all(|p| p.iter().all(|v| v.is_finite())));
     }
 }

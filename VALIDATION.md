@@ -1,4 +1,4 @@
-# Validation record — `rftoolsbuilder` 0.2.10
+# Validation record — `rftoolsbuilder` 0.2.15
 
 What was run, on which file, and the exact line it printed. Every log named
 here lives in `ports/_shared/evidence/rftoolsbuilder/` unless it says otherwise.
@@ -6,105 +6,182 @@ Rust steps went through `ports/tools/build-slot.sh` (one lease per step,
 `CARGO_INCREMENTAL=0`, relative `--port ports/rftoolsbuilder`, job
 `W1-rftoolsbuilder`, no `--target-dir`) and **forwarded to `AdLf-PC`** — the
 runner printed `build-slot: forwarding <step> for ports/rftoolsbuilder to the
-remote runner`. The `horizon-launcher` game build ran locally (`BUILD_LOCAL=1`
-on that step only: no launcher or prepared 26.3 resources on the remote);
-`--step e2e` is not forwarded by the runner at all.
+remote runner`. The `horizon-launcher` game build ran locally with
+`BUILD_LOCAL=1` set **on `build-slot.sh` itself** (passing it after `--` does not
+stop forwarding); `--step e2e` was run locally through the slot runner.
 
 ## The file every number applies to
 
 ```
 ports/rftoolsbuilder/rftoolsbuilder.hmod
-  version 0.2.10     107914 bytes
-  sha256  6d8c51ea9f8d2fc8c18a8defc3bdf649b4a947a475e523b42eb011264f034a3b
+  version 0.2.15     142335 bytes
+  sha256  b58d3df54b42a3cb9f88911dc31a29dfe536a150477bc91d666fd26bc4cfee4d
   [native] game 26.3 · horizon 0a875da91dbb0fdcb7ba8c42c11341aa229af51a · mixins e59da9094f0c2fdda6c627fe9eff22dec6a906f0
-  45 entries, no packed Cargo.lock
+  72 entries, no packed Cargo.lock
 ```
 
 `verify-sdk-package.py rftoolsbuilder` → **1/1** (`package matches the tree`,
-`runtime byte-identical c6bbec5e23f2`, R9 clean, 45 entries, no packed
-`Cargo.lock`, `tests 80 passed`, skills gate PASS).
+R9 clean, 72 entries, no packed `Cargo.lock`, `tests 106 passed`, clippy 0
+warnings, skills gate PASS).
 
-## 0.2.10 (current)
+## 0.2.15 (current)
+
+The world-geometry gate passed with no `blocked(…)`: `hook:render_level_stage`,
+`method:WorldDrawContext::lines`, `type:WorldLine` and `DrawContext::quad` are
+all stamped at `0a875da`, and offscreen `ctl screenshot` pixel counting is
+already proven by `moreoverlays`. The exact pixel strings and the failure are
+quoted in `notes.md`.
 
 | # | command | exact result | log |
 |---|---|---|---|
-| 1 | `cargo test --offline --lib` | `running 80 tests` · `test result: ok. 80 passed; 0 failed` | `sdk-test.log` |
+| 0 | `cargo test --offline`, three hilight tests first, before the implementation | `error[E0425]: cannot find value HILIGHT_ARGB`, `error[E0425]: cannot find function hilight_box_count`, `due to 15 previous errors`, `TEST_EXIT:101` | `red-hilight-compile.log` |
+| 1 | `cargo test --offline` | `running 106 tests` · `test result: ok. 106 passed; 0 failed` | `sdk-test.log` |
 | 2 | `cargo clippy --all-targets --offline -- -D warnings` | 0 warnings, `CLIPPY_EXIT:0` | `clippy.log` |
 | 3 | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt.log` |
-| 4 | `cargo horizon-mod check` | `RFTools Builder uses 536 items of the API (6 Part kinds, 1 associated item, 3 capabilitys, 124 fields or variants, 1 function, 13 hooks, 27 hook arguments, 2 macros, 205 methods, 36 traits, 118 types). Made for 0a875da.` | `check.log` |
-| 5 | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 107,914 B | `build.log`, `build2.log` |
-| 6 | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.10 (native-mod, … for 26.3)`, 107,914 B, `SHA-256 6d8c51ea…34a3b`, `FILE_CHECK_EXIT:0` | `file-check-fits.log` |
-| 7 | `cargo horizon-mod fits … --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for` | `sdk-fits.log` |
-| 8 | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits` | `sdk-fits-other.log` |
-| 9 | `verify-sdk-package.py rftoolsbuilder` | `1/1 package(s) verified` | — |
-| 10 | package e2e + negatives | `PASS` + `EXIT:0`; control and selftests `EXIT:1` | `../rftoolsbuilder-e2e/*.log` |
-| 11 | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=25 ok=25 missing-exit=0 bad-exit=0`, exit 0 | — |
+| 4 | `cargo horizon-mod check` (SDK gate) | 638 API items, `Made for 0a875da.`, `CHECK_EXIT:0` | `check.log` |
+| 5 | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 142,335 B | `build.log`, `build2.log` |
+| 6 | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.15 (native-mod, … for 26.3)`, `FILE_CHECK_EXIT:0` | `file-check-fits.log` |
+| 7 | `cargo horizon-mod fits … --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` | `sdk-fits.log` |
+| 8 | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` | `sdk-fits-other.log` |
+| 9 | `verify-sdk-package.py rftoolsbuilder` | **1/1 package(s) verified** | `verify-sdk-package.log` |
+| 10 | `bundle-game.sh` (stale tags moved aside; SDK slice cache restored from `prebuilt-package`) | `Compiling rftoolsbuilder (2 of 2)`, `native-0a875da-25a1e2ad5d36` | `../rftoolsbuilder-e2e/bundle-game-build.log` |
+| 11 | package e2e + control, `SELFTEST=1`, `SELFTEST=hilight` | `PASS` + `EXIT:0`; `HILIGHT pixels: 6206 / 9382 of the world overlay -> 18 of 27 cells (status says 18)`, away cyan 0; all three negatives `EXIT:1` | `../rftoolsbuilder-e2e/*.log` |
+| 12 | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=30 ok=30 missing-exit=0 bad-exit=0`, exit 0 | — |
 
-## Red proofs (0.2.10)
+The two `fits` runs used the **full 40-hex** build ids; the short `--build
+0a875da` form is not accepted by this launcher build.
+
+## 0.2.14 (historical)
+
+The HUD gate (`native_hud`/`Text::tr` are examples; the pin's stamped
+equivalents are `gui_layer_draw`, `register_gui_layers`, `native_text`,
+`Text::translate` and `ClientViewClientHost::crosshair_target`) passed with no
+`blocked(…)`. The exact pixel strings and the failure are quoted in `notes.md`.
+
+| # | command | exact result | log |
+|---|---|---|---|
+| 0 | `cargo test --offline hud_segment_colours` with `hud_filled_segments` inverted to fill every segment | `assertion \`left == right\` failed / left: 27 / right: 24`, `test result: FAILED. 0 passed; 1 failed`, `TEST_EXIT:101` | `red-hud-rule.log` |
+| 1 | `cargo test --offline` | `running 103 tests` · `test result: ok. 103 passed; 0 failed` | `sdk-test.log` |
+| 2 | `cargo clippy --all-targets --offline -- -D warnings` | 0 warnings, `CLIPPY_EXIT:0` | `clippy.log` |
+| 3 | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt.log` |
+| 4 | `cargo horizon-mod check` (the file-level check) | `rftoolsbuilder 0.2.14 (native-mod, … for 26.3)`, 138,971 B, sha `68fbdf08…7047ac`, `CHECK_EXIT:0` | `file-check-fits.log` |
+| 5 | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 138,971 B | `build.log`, `build2.log` |
+| 6 | `cargo horizon-mod fits … --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` | `sdk-fits.log` |
+| 7 | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` | `sdk-fits-other.log` |
+| 8 | `verify-sdk-package.py rftoolsbuilder` | `1/1 package(s) verified` | — |
+| 9 | `bundle-game.sh` (23 stale tags moved aside) | `Compiling rftoolsbuilder (2 of 2)`, `native-0a875da-dcff0572b268` | `../rftoolsbuilder-e2e/bundle-game-build.log` |
+| 10 | package e2e + control, `SELFTEST=1`, `SELFTEST=hud` | `PASS` + `EXIT:0`; `HUD pixels: 8244 / 23868 of the bar -> 9 of 27 cells (status says 9)`, look-away magenta 0; all three negatives `EXIT:1` | `../rftoolsbuilder-e2e/*.log` |
+| 11 | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=29 ok=29 missing-exit=0 bad-exit=0`, exit 0 | — |
+
+The two `fits` runs used the **full 40-hex** build ids because the short
+`--build 0a875da` form is not accepted by this launcher build.
+
+## 0.2.13 (historical)
+
+| # | command | exact result | log |
+|---|---|---|---|
+| 0 | the five planner tests written first, before the implementation | **33 compile errors**, `error[E0425]: cannot find type ShapeOperation in this scope`, `error[E0599]: no variant Composition found for enum runtime::Shape`, `TEST_EXIT:101` | `red-compose-compile.log` |
+| 1 | `cargo test --offline` | `running 99 tests` · `test result: ok. 99 passed; 0 failed` | `sdk-test.log` |
+| 2 | `cargo clippy --all-targets --offline -- -D warnings` | 0 warnings, `CLIPPY_EXIT:0` | `clippy.log` |
+| 3 | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt.log` |
+| 4 | `cargo horizon-mod check` | 557 API items, `Made for 0a875da.`, `CHECK_EXIT:0` | `check.log` |
+| 5 | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 134,538 B | `build.log`, `build2.log` |
+| 6 | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.13 (native-mod, … for 26.3)`, 134,538 B, sha `1bd81b8f…d31`, `FILE_CHECK_EXIT:0` | `file-check-fits.log` |
+| 7 | `cargo horizon-mod fits … --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` | `sdk-fits.log` |
+| 8 | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` | `sdk-fits-other.log` |
+| 9 | `verify-sdk-package.py rftoolsbuilder` | `1/1 package(s) verified` | `verify-sdk-package.log` |
+| 10 | package e2e + negatives | `PASS` + `EXIT:0`; control, `SELFTEST=1`, `SELFTEST=compose` `EXIT:1` | `../rftoolsbuilder-e2e/*.log` |
+| 11 | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=28 ok=28 missing-exit=0 bad-exit=0`, exit 0 | — |
+
+The two `fits` runs used the **full 40-hex** build ids because the short
+`--build 0a875da` form is not accepted by this launcher build.
+
+## 0.2.12 (historical)
+
+| # | command | exact result | log |
+|---|---|---|---|
+| 0 | the six planner tests written first, before the implementation | **52 compile errors**, `error[E0425]: cannot find value CHAMBER_RF_PER_CELL in this scope`, `error[E0433]: cannot find type ChamberMode in this scope`, `TEST_EXIT:101` | `red-chamber-compile.log` |
+| 1 | `cargo test --offline` | `running 94 tests` · `test result: ok. 94 passed; 0 failed` | `sdk-test.log` |
+| 2 | `cargo clippy --all-targets --offline -- -D warnings` | 0 warnings, `CLIPPY_EXIT:0` | `clippy.log` |
+| 3 | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt.log` |
+| 4 | `cargo horizon-mod check` | `RFTools Builder uses 545 items of the API (6 Part kinds, 1 associated item, 3 capabilitys, 129 fields or variants, 3 functions, 13 hooks, 27 hook arguments, 2 macros, 207 methods, 36 traits, 118 types). Made for 0a875da.` | `check.log` |
+| 5 | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 127,791 B | `build.log`, `build2.log` |
+| 6 | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.12 (native-mod, … for 26.3)`, 127,791 B, sha `053c521d…37143e`, `FILE_CHECK_EXIT:0` | `file-check-fits.log` |
+| 7 | `cargo horizon-mod fits … --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` | `sdk-fits.log` |
+| 8 | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` | `sdk-fits-other.log` |
+| 9 | `verify-sdk-package.py rftoolsbuilder` | `1/1 package(s) verified` | — |
+| 10 | package e2e + negatives | `PASS` + `EXIT:0`; control, `SELFTEST=1` and `SELFTEST=chamber` `EXIT:1` | `../rftoolsbuilder-e2e/*.log` |
+| 11 | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=27 ok=27 missing-exit=0 bad-exit=0`, exit 0 | — |
+
+The two `fits` runs used the **full 40-hex** build ids because the short `--build
+0a875da` form is not accepted by this launcher build.
+
+## Red proof (0.2.12, verbatim)
 
 ```
-error[E0425]: cannot find function `mover_available` in this scope
-error[E0425]: cannot find function `arrival_flags` in this scope
-error[E0425]: cannot find function `mover_line` in this scope
-error[E0425]: cannot find function `controller_line` in this scope
-error: could not compile `rftoolsbuilder` (lib test) due to 33 previous errors
+error[E0425]: cannot find value `CHAMBER_RF_PER_CELL` in this scope
+error[E0422]: cannot find struct, variant or union type `ChamberStatus` in this scope
+error[E0433]: cannot find type `ChamberMode` in this scope
+error[E0425]: cannot find function `chamber_plan` in this scope
+error: could not compile `rftoolsbuilder` (lib test) due to 52 previous errors
 TEST_EXIT:101
 ```
 
-(`red-mover-compile.log`.) With `total_ticks` inverted to `ceil`:
-`thread 'runtime::tests::total_ticks_is_the_floored_centre_distance' panicked
-… assertion \`left == right\` failed`, `test result: FAILED. 79 passed; 1 failed`,
-`TEST_EXIT:101` (`red-mover-rule.log`), source restored byte-for-byte.
+(`red-chamber-compile.log`.) The full `runtime.rs` was restored byte-for-byte
+before the implementation was written.
 
 ## In-game legs
 
 The game carries **both** `rftoolsbuilder` and `rftoolsbase` (the Builder's
 recipe needs `rftoolsbase:machine_frame`, upstream's required parent):
 `ports/_shared/evidence/rftoolsbuilder-e2e/bundle-game.sh` builds and exports it
-after the stale `native-0a875da-*` tags are removed
 (`Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`,
-`native-0a875da-169cea786318`).
+new tag `native-0a875da-9323b713603a`). All stale `native-0a875da-*` tags were
+removed first, so no previous build was reused.
 
 | leg | command | result | log |
 |---|---|---|---|
 | package | `GAME=<bundle game> tools/e2e.sh` | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-package.log` |
 | unmodded control | `GAME=$CONTROL_GAME` | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `e2e-control.log` |
-| `SELFTEST=1` | the same game | `FAIL: built 24 cells, expected 25` + `EXIT:1` | `e2e-selftest-1.log` |
-| `SELFTEST=quarry` | the same game | `FAIL: the quarry did not replace the 27 cells with minecraft:cobblestone (27 cells differ)` + `EXIT:1` | `e2e-selftest-quarry.log` |
-| `SELFTEST=void` | the same game | `FAIL: the void card moved 0 items; expected 1` + `EXIT:1` | `e2e-selftest-void.log` |
-| `SELFTEST=energy` | the same game | `FAIL: the quarry spent 8100 FE; expected 8101` + `EXIT:1` | `e2e-selftest-energy.log` |
-| `SELFTEST=filter` | the same game | `FAIL: the filter skipped 18 cells; expected 17` + `EXIT:1` | `e2e-selftest-filter.log` |
-| `SELFTEST=filterquarry` | the same game | `FAIL: the quarry filter skipped 18 cells; expected 17` + `EXIT:1` | `e2e-selftest-filterquarry.log` |
-| `SELFTEST=pump` | the same game | `FAIL: the pump moved 27000 mB; expected 27001` + `EXIT:1` | `e2e-selftest-pump.log` |
-| `SELFTEST=mover` | the same game | `FAIL: the cow did not arrive at the destination mover (expected x=-10)` + `EXIT:1` | `e2e-mover-selftest.log` |
+| `SELFTEST=1` | the same game | `FAIL: built 24 cells, expected 25` + `EXIT:1` | `e2e-selftest.log` |
+| `SELFTEST=chamber` | the same game | `FAIL: the chamber MOVE did not put the cow at the destination (expected x=-6)` + `EXIT:1` | `e2e-chamber-selftest.log` |
+| `SELFTEST=shield` | the same game | `FAIL` + `EXIT:1` | `e2e-shield-selftest.log` |
+| `SELFTEST=mover` (re-run) | the same game | `FAIL` + `EXIT:1` | `e2e-mover-selftest.log` |
+| `SELFTEST=quarry` | the same game | `FAIL` + `EXIT:1` | `e2e-quarry-selftest.log` |
+| `SELFTEST=void` | the same game | `FAIL` + `EXIT:1` | `e2e-void-selftest.log` |
+| `SELFTEST=energy` | the same game | `FAIL` + `EXIT:1` | `e2e-energy-selftest.log` |
+| `SELFTEST=filter` | the same game | `FAIL` + `EXIT:1` | `e2e-filter-selftest.log` |
+| `SELFTEST=filterquarry` | the same game | `FAIL` + `EXIT:1` | `e2e-filterquarry-selftest.log` |
+| `SELFTEST=pump` | the same game | `FAIL` + `EXIT:1` | `e2e-pump-selftest.log` |
 | chunk load | `GAME=<bundle game> tools/e2e-chunkload.sh` | **`PASS`** + `EXIT:0` | `e2e-chunkload.log` |
 | chunk-load control / `SELFTEST=chunkload` | the same script | `FAIL` + `EXIT:1` | `e2e-chunkload-control.log`, `e2e-chunkload-selftest.log` |
-| log gate | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=25 ok=25 missing-exit=0 bad-exit=0` | — |
+| log gate | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=27 ok=27 missing-exit=0 bad-exit=0` | — |
 
-The `package`, `control`, `mover-selftest`, `SELFTEST=1/quarry/void/energy/
-filter` and all three chunk-load legs above were re-run on the **0.2.10** game.
-The canonical `e2e-pump-selftest.log`, `e2e-filterquarry-selftest.log`,
-`e2e-void-selftest.log` and `e2e-quarry-selftest.log` files remain from 0.2.9 and
-are unchanged by this slice (no code path they assert was touched); the two
-transient logs from load-failed retries were removed rather than kept as false
-evidence. Some retries died before launch with `EXIT:3` (btrfs metadata ENOSPC
-or a saturated box) — those runs produced no assertions and are not recorded.
+The chamber phase's own numbers, from `e2e-package.log`:
 
-The mover phase's own numbers, from `e2e-package.log`: a NoAI cow at
-`-13.5, 102.0, -22.5` on the source mover, the controller reply
-`move: -13 101 -22 -> -9 101 -22, 4 ticks, 1000 FE`, the charge
-`0 -> 100000 FE (inserted 100000)`, and after the pass
-`cow after: [[-9.5,102.0,-22.5]]`, source `4/4 ticks … delivered 0`,
-destination `delivered 1`, `cows at destination -9 -22: 1; at source -13 -22: 0`,
-and `destination block: rftoolsbuilder:mover`. The cardless control refuses
-with `no vehicle card in the source mover` and leaves its cow at the source.
+```
+chamber controller: rftoolsbuilder:space_chamber_controller; source builder: rftoolsbuilder:builder
+source Builder charge: charged Builder at -10 101 -19: 0 -> 5000 FE (inserted 5000)
+chamber charge: charged Space Chamber Controller at -13 101 -17: 0 -> 100000 FE (inserted 100000)
+chamber move: Space Chamber Controller at -13 101 -17: Move mode, 27 cells, offset 6 0 0, 9 acted, 86500 FE
+MOVE cow at destination -7 -20: 1; at source: 0
+chamber status after MOVE: Space Chamber Controller at -13 101 -17: Move mode, 27 cells, offset 6 0 0, 9 acted, 86500 FE
+chamber copy: Space Chamber Controller at -13 101 -17: Copy mode, 27 cells, offset 6 0 0, 9 acted, 73000 FE
+COPY cow at source: 1; at destination -7: 0
+destination Builder energy: Builder at -5 101 -19: energy 5000/1000000 FE, spent 0 FE, …
+```
+
+The last line is the in-game proof of the gate: the source Builder's saved
+compound (its 5000 FE) was cloned onto the destination Builder by
+`BlockEntityRef::data` → `LevelRef::set_block` → `BlockEntityRef::replace_data`.
+Without that chain the destination would read 0 FE. Nine cells are acted on —
+the 3×3 stone floor; the jar's `copyBlock` also skips an empty source cell.
 
 ## Do not read these as the current package
 
 `retired-0.2.0/` holds the **0.2.0** measurements; `e2e-launcher*.log` are the
-pre-SDK `.hnmod` leg's transcripts. The 0.2.9 artifact's file-level numbers are
-in the historical `notes.md` section. They describe older artifacts, not this
-one.
+pre-SDK `.hnmod` leg's transcripts. Older artifacts' file-level numbers are in
+the historical `notes.md` sections. They describe older artifacts, not this one.
 
 ## Reproduce
 
@@ -119,13 +196,9 @@ cargo horizon-mod check rftoolsbuilder.hmod
 cargo horizon-mod fits rftoolsbuilder.hmod --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a
 cargo horizon-mod fits rftoolsbuilder.hmod --build 0b14f8acfd97fa2c750e42795249dcc981178ca4
 python3 ../../ports/tools/verify-sdk-package.py rftoolsbuilder
-rm -rf "$HOME/.cache/horizon-e2e/root/data/horizon-launcher/versions"/native-0a875da-*
 eval "$(../../ports/_shared/evidence/rftoolsbuilder-e2e/bundle-game.sh env)"
-GAME=$GAME CTL=$CTL bash tools/e2e.sh                       # PASS + EXIT:0
-GAME=$CONTROL_GAME CTL=$CTL bash tools/e2e.sh               # EXIT:1 (control)
-SELFTEST=1 GAME=$GAME CTL=$CTL bash tools/e2e.sh            # EXIT:1
-SELFTEST=mover GAME=$GAME CTL=$CTL bash tools/e2e.sh        # EXIT:1
-GAME=$GAME CTL=$CTL bash tools/e2e-chunkload.sh              # PASS + EXIT:0
-SELFTEST=chunkload GAME=$GAME CTL=$CTL bash tools/e2e-chunkload.sh  # EXIT:1
+GAME=$GAME CTL=$CTL E2E_TMP=$E2E_TMP SOCK=$SOCK bash tools/e2e.sh                       # PASS + EXIT:0
+GAME=$CONTROL_GAME CTL=$CTL E2E_TMP=$E2E_TMP SOCK=$SOCK bash tools/e2e.sh               # EXIT:1 (control)
+SELFTEST=chamber GAME=$GAME CTL=$CTL E2E_TMP=$E2E_TMP SOCK=$SOCK bash tools/e2e.sh      # EXIT:1
 python3 ../../ports/tools/check-e2e-logs.py rftoolsbuilder-e2e --strict
 ```

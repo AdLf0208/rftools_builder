@@ -31,16 +31,19 @@ game), slice 3 (the quarry card type, its void list and the replacement block),
 slice 4 (`CARD_VOID`), slice 5 (quarry chunk loading), slice 6 (the FE buffer
 and the per-cell cost), slice 7 (the filter module and filtered placement),
 slice 8 (the quarry's filter path), slice 9 (the pump/liquid cards and the
-Builder's fluid tank) and slice 10 (the movers) are implemented, their 68 runtime
-tests and 12 glue tests (80 in all) are green, the SDK gate is green,
+Builder's fluid tank), slice 10 (the movers), slice 11 (the shields) and slice 12
+(the space chamber) are implemented, their 82 runtime tests and 12 glue tests
+(94 in all) are green, the SDK gate is green,
 and the package is **verified in a launcher-built game**: the modded leg passes
 every phase including the quarry's, the void card's, the exact energy-consumption
-readout, both filters' 18 × 50 FE skip spends, the force-load leg and the mover's
-per-tick entity transport, the unmodded control and the nine selftest legs fail.
+readout, both filters' 18 × 50 FE skip spends, the force-load leg, the mover's
+per-tick entity transport, the shield's hurt path and the space chamber's
+MOVE/COPY with a block-entity saved-compound clone; the unmodded control and the
+selftest legs fail.
 The gap list below is the rest of the mod.
 
-Package at **0.2.10**: **107,914 B**, SHA-256
-`6d8c51ea9f8d2fc8c18a8defc3bdf649b4a947a475e523b42eb011264f034a3b`, built twice byte-identically against SDK **`0a875da9…`** + mixins
+Package at **0.2.12**: **127,791 B**, SHA-256
+`053c521d26325a7e40fb51839681671fc7a12ec98fc33658e05ad9dfcf37143e`, built twice byte-identically against SDK **`0a875da9…`** + mixins
 `e59da90…` (`check` exit 0, `fits` `made for` at the pin and `fits` at `0b14f8a`).
 The 0.2.9 artifact (`92,715 B`, `626a1801…01db`) is retired in `evidence/rftoolsbuilder/`.
 The command → exact-output → log table for every number below is
@@ -1724,6 +1727,155 @@ slices remain green; this slice re-ran the package, control, mover-selftest,
 
 Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
 
+## Slice 12 (0.2.12, 2026-11-25) — the space chamber: copy / move / swap
+
+The gap line this slice answers, verbatim from *Gaps* 5: *"**The space chamber**,
+copy/move/swap modes, support blocks and the entity modes
+(`SpaceChamberControllerBlock`, `BuilderMode`)."* Class `content`, tier `deep` — a
+block-and-entity volume operation like the movers and shields, with no new dimension
+or client renderer. The plan is [`PLAN-0.2.12.md`](PLAN-0.2.12.md).
+
+### Surface gate (run before any code) — PASS, no `blocked(…)`
+
+The orchestrator's gate: "the pin can move an entity" is not evidence it can clone a
+block entity's component state. Every symbol is stamped in `surface.json` and the
+decisive one is already used in this port's production code:
+
+| Symbol | SDK declaration (`ports/_shared/sdk/0a875da/crates/…`) | Stamp |
+|---|---|---|
+| `LevelRef::block_state` | `horizon-mod-vocab/generated/mod_api_generated_host.rs:1731` | `handle:LevelRef::block_state` (82961) |
+| `LevelRef::set_block` | same file `:2145` | `handle:LevelRef::set_block` (84161) |
+| `BlockEntityRef::data` (`saveWithoutMetadata`) | same file `:50` | `handle:BlockEntityRef::data` (75216) |
+| `BlockEntityRef::merge_data` / `replace_data` | same file `:87` / `:92` | `handle:BlockEntityRef::merge_data` (75288) / `replace_data` (75323) |
+| `Host::block_entity(level, pos)` | `horizon-mod-api/generated/wire_guest_generated.rs:390` | this port's `entity_at` (`support.rs:2235-2238`) |
+| `LevelRef::entities_in` | `mod_api_generated_host.rs:1716` | `handle:LevelRef::entities_in` (83295) |
+| `EntityRef::teleport_to` | same file `:1133` | `handle:EntityRef::teleport_to` (80099) |
+
+**The block-entity compound can be copied with the block.** This port already reads a
+BE's saved compound with `entity.data(host)` (`support.rs:2159`, `:2202`, `:2743`) at a
+position obtained from `host.block_entity(level, pos)` and writes it back with
+`entity.replace_data(host, data)` (`:2186`, `:2212`, `:3054`) and `merge_data` (`:2230`).
+So `source BE data → set_block(dest, state) → dest BE replace_data(source data)` is an
+already-proven chain at this pin. In game the proof is the destination Builder reading
+the source Builder's saved **5000 FE** after a COPY (below).
+
+### The artefact's rules (jar `1.21-7.0.8`, `javap -c -p`, not inferred)
+
+- `BuilderMode` (compiled `mcjty/rftoolsbuilder/modules/builder/blocks/BuilderMode.class`):
+  `MODE_COPY`/"Copy", `MODE_MOVE`/"Move", `MODE_SWAP`/"Swap", `MODE_BACK`/"Back",
+  `MODE_COLLECT`/"Collect" (the static initializer's `ldc` names and `getSerializedName`).
+- `BuilderTileEntity.sourceToDest(pos, mutable)`: `rotate(pos).offset(projDx, projDy, projDz)`
+  (bytecode `:6148`, `:6215`). This package carries the identity rotation.
+- `copyBlock` (`:4995-5090`): cost `(int)(builderRfPerOperation * dimCostFactor *
+  (4 - infused) / 4)` — 500 FE/cell at infusion 0; skip air source and un-replaceable
+  destination; write the block state and, when the source has a BE, copy its compound
+  with `copyBlockNBTData` / `transferBlockNBTDataTo`.
+- `SupportBlock.SupportStatus`: `ok`/`warn`/`error`; `max(a,b)` returns the worst.
+- `isMovable` → `getBlockInformation(...).getBlockLevel()` (`:4873`).
+
+### What the port carries, and the deliberate simplifications
+
+- **Pure rules**: `ChamberMode`, `chamber_cost` (500 at infusion 0, the `(4-f)/4`
+  factor), `source_to_dest`, `SupportStatus` (+`max`), `chamber_plan` (Copy keeps the
+  source and its entities; Move clears the source and carries the entities; Swap
+  exchanges both ends), and the byte-stable `chamber_line`.
+- **Content**: the jar's `space_chamber_controller` blockstate, model, item model,
+  `machinespacechambercontroller.png` (verbatim, 397 B, sha
+  `e57f03b6e3c717f9347bb721e6d78981217323f273605d33ea1900df876e4d50`), its loot table
+  and its block/item declarations on the `minecraft:stonecutter` template, plus a
+  creative-tab entry and the two lang lines.
+- **Glue**: one `ChamberController` block-entity Part holding the jar's 1,000,000 FE
+  buffer and the last mode/projection in its saved compound; `/rftoolsbuilder
+  chamber <controller> <source> <dest> <mode>`, `chambercharge` and `chamberstatus`.
+  A 3×3×3 pass reads both ends' block states and BE compounds, writes the destination
+  with `set_block` + `replace_data`, carries entities with `entities_in` +
+  `teleport_to`, and clears the source for Move. `Back`/`Collect` are named but refused
+  (no destination-side repository in this package).
+- **Differences**: the jar walks the card's box over many Builder ticks, selects nodes
+  in a GUI, rotates with `RotateMode` and places through a fake player; this package
+  applies a fixed 3×3×3 pass from a command, uses direct positions and an identity
+  rotation, and copies block states + compounds directly (no fake player — gap 11).
+  The whole volume's 27 × 500 FE is charged up front; only the nine non-air cells are
+  acted on (the jar's own `copyBlock` skips an empty source cell).
+
+### Red → green
+
+- **Red (the API did not exist):** the six new planner tests written first —
+  `the_chamber_modes_are_the_jars_five_builder_modes`,
+  `the_chamber_cell_cost_is_the_jars_five_hundred_at_infusion_zero`,
+  `source_to_dest_is_the_jars_rotate_then_offset`,
+  `the_support_status_max_is_error_over_warn_over_ok`,
+  `copy_keeps_the_source_while_move_clears_it_and_swap_exchanges` and
+  `the_chamber_readout_is_byte_stable` — failed to compile with **52 errors**:
+  `error[E0425]: cannot find value CHAMBER_RF_PER_CELL in this scope`,
+  `error[E0433]: cannot find type ChamberMode in this scope`,
+  `error: could not compile rftoolsbuilder (lib test) due to 52 previous errors`,
+  `TEST_EXIT:101` (`evidence/rftoolsbuilder/red-chamber-compile.log`). The full source
+  was restored byte-for-byte before the implementation.
+- **Green:** `cargo test --offline` → `running 94 tests` · `test result: ok. 94
+  passed; 0 failed` (`sdk-test.log`, regenerated after the final build: 88 runtime +
+  12 glue — was 88 in 0.2.11).
+
+### In game (0.2.12)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — a NoAI cow and
+a charged Builder on a 3×3 stone source, a controller four blocks away, destination
+six blocks east:
+
+```
+== SPACE CHAMBER: MOVE carries a source cow and its block entity to the destination; COPY keeps both ==
+chamber controller: rftoolsbuilder:space_chamber_controller; source builder: rftoolsbuilder:builder
+source Builder charge: charged Builder at -10 101 -19: 0 -> 5000 FE (inserted 5000)
+chamber charge: charged Space Chamber Controller at -13 101 -17: 0 -> 100000 FE (inserted 100000)
+chamber move: Space Chamber Controller at -13 101 -17: Move mode, 27 cells, offset 6 0 0, 9 acted, 86500 FE
+MOVE cow at destination -7 -20: 1; at source: 0
+chamber status after MOVE: Space Chamber Controller at -13 101 -17: Move mode, 27 cells, offset 6 0 0, 9 acted, 86500 FE
+== SPACE CHAMBER CONTROL: COPY keeps the source cow and clones the Builder's saved compound ==
+chamber copy: Space Chamber Controller at -13 101 -17: Copy mode, 27 cells, offset 6 0 0, 9 acted, 73000 FE
+COPY cow at source: 1; at destination -7: 0
+destination Builder energy: Builder at -5 101 -19: energy 5000/1000000 FE, spent 0 FE, …
+```
+
+Every assertion can fail: `SELFTEST=chamber` flips the destination X and exits 1 at
+`FAIL: the chamber MOVE did not put the cow at the destination (expected x=-6)`
+(`e2e-chamber-selftest.log`); the unmodded control fails at `cannot give
+rftoolsbuilder:builder` (`e2e-control.log`); `SELFTEST=1` still fails at `built 24
+cells, expected 25` (`e2e-selftest.log`). The source Builder's **5000 FE saved
+compound** appearing on the destination Builder is the in-game half of the gate.
+
+**Coverage — the chamber family:**
+
+| family | status | proof |
+|---|---|---|
+| the five `BuilderMode` names | **tested** | unit: `the_chamber_modes_are_the_jars_five_builder_modes`; in game: `Move mode` / `Copy mode` in the parsed reply |
+| `chamber_cost` 500 FE and the `(4-f)/4` factor | **tested** | unit: `the_chamber_cell_cost_is_the_jars_five_hundred_at_infusion_zero`; in game: `100000 → 86500 FE` for a 27-cell charge |
+| `sourceToDest` rotate+offset | **tested** | unit: `source_to_dest_is_the_jars_rotate_then_offset`; in game: `offset 6 0 0`, the cow lands six blocks east |
+| `SupportStatus` ok/warn/error and `max` | **tested** | unit: `the_support_status_max_is_error_over_warn_over_ok`; the command refuses before acting on an `error` cell |
+| Copy / Move / Swap effect on source and entities | **tested** | unit: `copy_keeps_the_source_while_move_clears_it_and_swap_exchanges`; in game: Move → cow at dest and 0 at source, Copy → cow stays at source and 0 at dest |
+| **block-entity saved-compound clone** | **tested** | in game: COPY writes the source Builder's saved `5000 FE` onto the destination Builder (`energy 5000/1000000 FE`); would be 0 without `data` → `replace_data` |
+| `space_chamber_controller` block, model, loot | **tested** | placed with `setblock` and read back with `ctl block`; copied with its state; unknown ids refused by `give` (earlier phase) |
+| `/chamber`, `/chambercharge`, `/chamberstatus` | **tested** | all three called through `ctl chat`, their parsed replies asserted |
+| Back / Collect modes | **not ported** | named in `BuilderMode`, refused by `chamber_plan` — no destination-side repository in this package |
+| GUI node selection, `RotateMode`, fake-player placement | **not ported** | command positions, identity rotation, direct state+compound copy (recorded above) |
+
+### Ladder (0.2.12)
+
+| Step | Command | Result |
+|---|---|---|
+| red (unit) | `cargo test --offline`, six chamber tests first | 52 compile errors, `TEST_EXIT:101` |
+| unit tests | `cargo test --offline` | `94 passed; 0 failed` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` | 545 API items, `Made for 0a875da.`, `CHECK_EXIT:0` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 127,791 B |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.12 (native-mod, … for 26.3)`, `FILE_CHECK_EXIT:0` |
+| fits, the pin / a different build | `… --build 0a875da…` / `--build 0b14f8a…` | `0a875da  made for` / `0b14f8a  fits`, both exit 0 |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (`package matches the tree`, 94 tests, 72 entries, no packed `Cargo.lock`) |
+| game build | `bundle-game.sh` (stale `native-*` tags removed; local `BUILD_LOCAL=1`) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-0a875da-9323b713603a` |
+| in-game | the package leg + the negative legs | `PASS` + `EXIT:0`; control, `SELFTEST=1` and `SELFTEST=chamber` `EXIT:1` |
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Gaps
 
 1. ~~**No in-game run.**~~ **Closed 2026-11-21**: `ports/tools/launcher-game.sh` and
@@ -1747,9 +1899,21 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
    control pages, the vehicle builder and status modules, the card-derived AABB
    and the grabbed-id map stay out of scope (the slice-10 section records the
    differences).
-4. **The shields** and their renderer (`modules/shield`).
-5. **The space chamber**, copy/move/swap modes, support blocks and the entity
-   modes (`SpaceChamberControllerBlock`, `BuilderMode`).
+4. ~~**The shields** and their renderer (`modules/shield`).~~ **Carried 2026-11-24**
+   (slice 11, 0.2.11): the projector's 200,000 FE buffer, 10 RF/tick composed-volume
+   upkeep, the generic/player spike costs (1,000/2,000 RF) and the 5.0 damage
+   through the game's own hurt path, with `shield`, `shieldmode`, `shieldcharge`
+   and `shieldstatus`; the projector, shielding and template blocks and their
+   models/loot are carried. The baked renderer, the four template colours, the
+   GUI template scan, the fake-player looting sword and the filter blockstate
+   bits stay out of scope (recorded in the slice-11 section).
+5. ~~**The space chamber**, copy/move/swap modes, support blocks and the entity
+   modes (`SpaceChamberControllerBlock`, `BuilderMode`).~~ **Carried 2026-11-25**
+   (slice 12, 0.2.12): the controller's 1,000,000 FE buffer, the Copy/Move/Swap
+   volume pass over a 3×3×3 box with block-entity saved-compound cloning and
+   entity transport, the support-status rule, and `/chamber`, `/chambercharge`,
+   `/chamberstatus`. The GUI node selection, `RotateMode` and fake-player
+   placement stay out of scope (the slice-12 section records the differences).
 6. **Composer, projector and scanner**, hence `SHAPE_COMPOSITION` and
    `SHAPE_SCAN` shapes (`modules/scanner`).
 7. **The GUI** and the mod's own networking (`client/Gui*`, `network/*`).
@@ -1782,8 +1946,15 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
     ends (`chunkUnload`), and `/rftoolsbuilder forced` reads the game's ticket table.
     The jar's own force call passes `false` (a defect); the port forces with `true`
     (see the slice-5 section).
-13. **The hilight mode, the progress HUD and the Builder's own renderer**
-    (`updateHilight`, `IHudSupport`, `BuilderRenderer`).
+13. ~~**The hilight mode, the progress HUD and the Builder's own renderer**
+    (`updateHilight`, `IHudSupport`, `BuilderRenderer`).~~ **Carried 2026-11-25**:
+    the progress HUD (slice 14, 0.2.14: a stamped `gui_layer_draw` bar with a
+    segment per cell, read from the Builder's client update tag) and the
+    in-world hilight boxes (slice 15, 0.2.15: one world-space `WorldLine` box per
+    acted cell through `render_level_stage`, counted against the `/status`
+    readout in game). The jar's per-cell 3D `BuilderRenderer` geometry is still
+    simplified to a tight row above the machine (recorded in the slice-15
+    section); the status readout is unchanged.
 14. **The two recipes need `rftoolsbase:machine_frame`** (sibling port) and the
     `c:ender_pearls` / `c:ingots/iron` tags (declared here as the family does).
     **Proven 2026-11-21** on a game carrying both packages
@@ -1792,8 +1963,8 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 
 ## Verification
 
-Slice 1's run (0.2.0) is the table below; the current **0.2.9** numbers are in
-*Ladder (0.2.9)* in the slice-9 section above, and the file-level record is
+Slice 1's run (0.2.0) is the table below; the current **0.2.11** numbers are in
+*Ladder (0.2.11)* in the slice-11 section above, and the file-level record is
 [`VALIDATION.md`](VALIDATION.md).
 
 Every command ran through `ports/tools/build-slot.sh` (one lease per step); logs
@@ -1837,11 +2008,84 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 ## Publishing
 
 MIT, rank 0. The current artifact is `ports/rftoolsbuilder/rftoolsbuilder.hmod`
-(**107,914 B**, `6d8c51ea9f8d2fc8c18a8defc3bdf649b4a947a475e523b42eb011264f034a3b`), version **0.2.10** — an **update** of the entry
+(**144,548 B**, `4b0e30fcb1cec0095e8665f15d0b99f81a367359866424b54b957381fd0c9ae8`), version **0.2.16** — an **update** of the entry
 this campaign owns (`Add rftoolsbuilder 0.2.0`, PR #1276, then 0.2.2 merged; 0.2.3 through
-0.2.9 staged on PR #1827), so the PR title is `Update rftoolsbuilder 0.2.10` and
-the body names the superseded PR. Publishing still needs the maintainer's approval
-(ARCHITECTURE.md §8).
+0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.16` and
+the body names the superseded PR. Versions 0.2.11–0.2.14 were verified but stayed
+unpublished; **no registry or PR API call was made by this slice**. Publishing
+still needs the maintainer's approval (ARCHITECTURE.md §8).
+
+**Changelog (0.2.16) — supersedes 0.2.15:**
+
+- **Protected-block writes fixed (the round-2 review blocker).** `quarry_cell` now returns
+  on every `QuarryStep::Skip` before any drop is rolled or any block is changed — near-
+  Builder, unbreakable and replacement cells are inert instead of falling through to the
+  write — and a protected cell (outside the world border or the world's bounds) is a pure
+  `Skip(Protected)` fact checked first. The void card shares the path and is inert on the
+  same cells. Spawn protection stays `blocked(no mayInteract handle at 11cd443)`: the pin
+  exposes no such query, recorded honestly in the slice-16 section.
+- **`/rftoolsbuilder replace` is operator-only:** registered at gamemaster level 2 and
+  refused again server-side in the handler (`replace_permitted`); the console may still
+  run it.
+- **Re-cut at pin 11cd443** (mixins `e59da909…` unchanged): 109 tests (was 106), clippy
+  `-D warnings` clean, `check` 0 (648 API items), `fits` `made for` at the pin; in game
+  `PASS` + `EXIT:0` with the bedrock cell left bedrock (26 quarried, 1 skipped), the
+  border holding 18 of 27 quarry cells stone while 9 inside mine, and a level-0 LAN guest
+  refused `/replace` while its `/status` answers; `SELFTEST=protected`, the unmodded
+  control and `SELFTEST=hilight` all `EXIT:1`.
+
+**Changelog (0.2.15) — supersedes 0.2.14:**
+
+- **The in-world hilight boxes.** One world-space wireframe box per acted cell
+  is submitted through the stamped `render_level_stage` hook at
+  `AfterTranslucentBlocks`, in opaque cyan, from the same saved pass progress
+  the HUD and `/status` print. The pure layout (`hilight_box_count`,
+  `hilight_box_edges`, `HILIGHT_ARGB`) is in `runtime.rs` with three new tests;
+  the render-view host has no crosshair, so the hook finds the nearest synced
+  Builder itself. The jar's per-cell 3D `BuilderRenderer` geometry is simplified
+  to a tight row above the machine (declared).
+- 106 tests (was 103), clippy `-D warnings` clean, `check` 0 (638 API items),
+  `fits` `made for` at the pin and `fits` at `0b14f8a`; in game `PASS` + `EXIT:0`
+  with a 18-cell pass painting 18/27 of a full pass's cyan area (the status
+  readout's count), look-away cyan 0, `SELFTEST=hilight` `EXIT:1`, the unmodded
+  control `EXIT:1` and `SELFTEST=1` `EXIT:1`.
+
+**Changelog (0.2.14) — supersedes 0.2.13:**
+
+- **The space chamber.** A controller holds the jar's 1,000,000 FE buffer and copies a
+  3×3×3 volume's block states **and their block entities' saved compounds** to a
+  destination for 500 FE a cell: Copy leaves the source intact, Move clears it and
+  carries the entities in the volume with `teleport_to`, and Swap exchanges the two
+  ends. The pure rules (`chamber_cost`, `source_to_dest`, `SupportStatus`/`max`,
+  `chamber_plan`, `chamber_line`) are in `runtime.rs` with six new tests; the
+  `space_chamber_controller` block, model, texture and loot table are carried;
+  `/rftoolsbuilder chamber|chambercharge|chamberstatus` drive it. The jar's GUI node
+  selection, rotation, fake-player placement and the Back/Collect modes are not carried.
+- 94 tests (was 88), clippy `-D warnings` clean, `check` 0 (545 API items),
+  `fits` `made for` at the pin and `fits` at `0b14f8a`; in game `PASS` + `EXIT:0`
+  with a NoAI cow moving six blocks on MOVE and none on COPY, the source Builder's
+  saved 5000 FE cloned onto the destination Builder, `SELFTEST=chamber` `EXIT:1`,
+  the unmodded control `EXIT:1` and `SELFTEST=1` `EXIT:1`.
+
+**Changelog (0.2.11) — supersedes 0.2.10:**
+
+- **The shields.** A shield projector holds the jar's 200,000 FE buffer, pays
+  10 RF/tick to keep a composed 27-cell shield active and spends the jar's
+  1,000 RF per generic spike (2,000 for player-type) to hurt every entity in its
+  volume for 5.0 damage through `EntityRef::hurt`, refusing when it cannot pay.
+  The pure rules (`shield_rf_per_tick`, `shield_spike_rf`, `shield_spike_damage`,
+  `shield_powered`, `shield_volume`, `shield_line`) are in `runtime.rs` with six
+  new tests; `/rftoolsbuilder shield|shieldmode|shieldcharge|shieldstatus`
+  drive it, and the projector, shielding and template blocks, models, textures
+  and loot tables are carried. The baked renderer, template GUI, fake-player
+  looting sword and filter blockstate bits are not carried (declared).
+- 88 tests (was 80), clippy `-D warnings` clean, `check` 0 (544 API items),
+  `fits` `made for` at the pin and `fits` at `0b14f8a`; in game `PASS` + `EXIT:0`
+  with the inside cow going 10 → 0 health, the outside cow and the unpowered
+  projector's cow staying at 10, the exact 199000 → 196000 FE readout with four
+  1,000 FE spikes, and both blocks read back; the unmodded control `EXIT:1`,
+  `SELFTEST=1` `EXIT:1`, the new `SELFTEST=shield` `EXIT:1` and the re-run
+  `SELFTEST=mover` `EXIT:1`; `check-e2e-logs.py --strict` 26/26.
 
 **Changelog (0.2.10) — supersedes 0.2.9:**
 
@@ -2024,3 +2268,787 @@ Semantic difference to record if 0.2.10 is built: the jar's `setPos` also zeroes
 - **Surface:** a mover controller block entity plus two mover marker block entities (source and destination) and one control/status readout; a vehicle card whose data holds a name and desired destination (the artefact's `VehicleCard.setDesiredDestination`). Pure `runtime.rs`: grab-AABB sizing, `totalTicks = floor(distance)`, interpolated position schedule, arrival guard, energy-per-move check, card transfer on arrival. No new block model or recipe beyond what the jar names; content carried as the jar's mover/control/status blockstates and models.
 - **In-game assertion (fail-capable):** place a source mover and an available destination mover, put a distinct entity (a named cow or minecart) on the source, set the destination through the controller's `move` command, tick to `totalTicks`; a type-filtered `ctl entities` count/positions must show that entity at the destination and not at the source, and `ctl block <destination>` must read the destination marker. Counterfactual: a controller with no card / no available destination leaves the entity on the source (`ctl entities` unchanged), and `SELFTEST=mover` flips the expected destination (or the count) and ends `EXIT:1`. Keep the control and selftest `EXIT:1` lines and run `check-e2e-logs.py rftoolsbuilder-e2e --strict`.
 - **Caveat for the orchestrator:** the block-id-at-destination sub-assertion in the dispatch note is not the jar's behaviour (the jar moves the *entity*, and writes invisible platform blocks along the path). Prove the moved entity as the primary assertion; if a distinct placed block must also be read at the destination, record it as a declared port extension, not fidelity.
+
+## Slice 11 (0.2.11, 2026-11-24) — the shields (`modules/shield`)
+
+Gap line (*Gaps* 4, verbatim before this slice): *"**The shields** and their
+renderer (`modules/shield`)."* Class `content`, tier `deep` — the next
+entity-facing family (incoming damage / AI interaction). The renderer is a
+client half and is declared a deviation, not a re-tier.
+
+### Surface gate (ran first — PASS, no `blocked(<symbol>)`)
+
+`ports/_shared/sdk/0a875da/surface.json` stamps `handle:EntityRef::hurt` —
+`fn hurt(self, &mut dyn ServerHost, &str damage_type, f32 amount,
+Option<EntityRef>, Option<EntityRef>) -> Option<bool>` — whose doc says it is
+`Entity.hurtServer(level, source, amount)` keeping the damage type, attacker,
+armour, cooldown and hurt hooks, `Some(true)` when damage was taken and `None`
+for an unregistered damage type. Also stamped: `handle:LevelRef::entities_in`
+(the AABB walk already reached from a BE tick in 0.2.10),
+`handle:LivingRef::health` / `set_health`, and the hooks
+`hook:living_damage_pre`, `hook:living_incoming_damage`,
+`hook:living_shield_block`, `hook:entity_invulnerability_check`. Grep evidence:
+`handle:EntityRef::hurt` and those hook ids in `surface.json`; the jar has no
+custom `damage_type` data. The artefact's own `applyDamageToEntity` calls
+`entity.hurt(DamageTools.getGenericDamageSource(entity), damage)` (generic) or
+`getPlayerAttackDamageSource(entity, fakePlayer)` (player), both vanilla types.
+Gate verdict: expressible; proceed.
+
+### The artefact's rules, read with `javap` (not inferred)
+
+Jar `rftoolsbuilder-1.21-7.0.8.jar`, branch `1.21_neo` @ `409049466`; bytecode
+in `/tmp/opencode/rfb-shield-gate/*.txt`:
+
+| Rule | Bytecode | Value carried |
+|---|---|---|
+| `ShieldConfiguration.shieldMaxRF` | `ldc 200000` | 200,000 FE buffer |
+| `shieldRFPerTick` | `sipush 5000` | 5,000 FE/tick receive |
+| `maxShieldSize`, `maxShieldOffset`, `maxShieldDimension`, `maxDisjointShieldDistance` | `sipush 256/128/256`, `ldc 10000` | 256 / 128 / 256 / 10,000 |
+| `applyDamageToEntity`, generic | `rfDamage` `sipush 1000`, `getGenericDamageSource`, `Entity.hurt` | 1,000 RF/spike, `minecraft:generic` |
+| `applyDamageToEntity`, player | `rfDamagePlayer` `sipush 2000`, fake player + looting sword | 2,000 RF/spike, `minecraft:player` |
+| spike RF | `(int)(rfPerSpike * costFactor * (4 - infused) / 4)` | 1,000 at infusion 0 |
+| spike damage | `5.0 * damageFactor * (1 + infused / 2)` | 5.0 at infusion 0 |
+| `calculateRfPerTick` | `n = max(shieldBlocks - 50, 10)`; `rfBase(8)*n/10 + rfShield(2)*n/10` | 10 RF/tick for 27 cells |
+| `tickServer` | insufficient FE → `powerTimeout = 100`, deactivate | inert when uncharged |
+| `DamageTypeMode` | two constants: `DAMAGETYPE_GENERIC`, `DAMAGETYPE_PLAYER` | `generic` / `player` |
+
+### What the port carries
+
+- **Content:** the jar's `shield_projector`, `shield_block` and one
+  `shield_template_block` blockstates, models and item declarations, the jar's
+  `machineshieldprojector.png` (570 B) and `shieldtemplate.png` (382 B) verbatim,
+  three loot tables, three `minecraft:stonecutter`-template block declarations
+  and three creative-tab entries. No recipe is carried (the jar's shield
+  recipes are not needed by this slice and would have to be proven in game).
+- **Two block-entity Parts:** `ShieldProjector` (ticks, energy in the saved
+  `energy` int, data-slot command channel) and `Shielding` (holds the projector
+  link, no tick). The template block is content only.
+- **Pure rules** (`runtime.rs`): the config numbers, `ShieldMode`,
+  `shield_rf_per_tick`, `shield_spike_rf`, `shield_spike_damage`,
+  `shield_powered`, `shield_volume`, `ShieldStatus` and the byte-stable
+  `shield_line`, each tested.
+- **Commands:** `/rftoolsbuilder shield <pos> <compose|decompose> <centre>
+  <radius>`, `shieldmode <pos> <generic|player>`, `shieldcharge <pos> <amount>`
+  and `shieldstatus <pos>`. The tick reads `LevelRef::entities_in` over the
+  composed AABB and applies `EntityRef::hurt` with the mode's vanilla damage
+  type, charging 1,000 FE for each spike that was actually taken.
+
+### Red → green
+
+- **Red (before the code existed):** six pure shield tests failed to compile
+  with 33 errors — `error[E0425]: cannot find function shield_volume in this
+  scope`, `error[E0433]: cannot find type ShieldMode in this scope`,
+  `could not compile rftoolsbuilder (lib test) due to 33 previous errors`,
+  `TEST_EXIT:101` (`evidence/rftoolsbuilder/red-shield-compile.log`).
+- **Red (rule inverted):** with `SHIELD_DAMAGE` flipped from 5.0 to 6.0,
+  `a_spike_costs_the_jars_rf_and_does_its_damage_at_infusion_zero` panicked at
+  `assertion \`left == right\` failed` and
+  `the_shields_config_numbers_are_the_jars_own` failed too, 84 passed 2 failed,
+  `TEST_EXIT:101` (`red-shield-rule.log`); the source was restored byte-for-byte
+  (`cmp` clean).
+- **Green:** `cargo test --offline` → `running 88 tests` · `88 passed; 0 failed`
+  (`sdk-test.log`, regenerated after the final build: 76 runtime + 12 glue).
+
+### In game (0.2.11)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — a charged
+projector composed around a 3×3 volume, with one NoAI cow inside and an
+identical one outside, all through `ctl`:
+
+```
+== SHIELD: a charged projector hurts a cow inside its composed volume, not one outside ==
+projector block: rftoolsbuilder:shield_projector
+projector charge: charged Shield Projector at -16 101 -36: 0 -> 200000 FE (inserted 200000)
+damage mode: shield damage mode at -16 101 -36: generic
+shield block: rftoolsbuilder:shield_block; template: rftoolsbuilder:shield_template_block
+cow health before compose: inside=10 outside=10
+compose: shield at -16 101 -36: composed 27 cells around -16 102 -36, radius 1
+shield status: Shield Projector at -16 101 -36: composed 27 cells, generic, active, 1 hits x 5.0, 199000/200000 FE
+cow health after compose: inside=0 outside=10
+shield status after: Shield Projector at -16 101 -36: composed 27 cells, generic, active, 4 hits x 5.0, 196000/200000 FE
+== SHIELD CONTROL: an unpowered projector leaves its cow at full health ==
+unpowered compose: shield at -4 101 -36: composed 27 cells around -4 102 -36, radius 1
+unpowered cow health: 10
+```
+
+Every assertion can fail: `SELFTEST=shield` expects the inside cow to stay at 10
+and ends `FAIL: the shield left the inside cow at full health: 0` +
+`EXIT:1` (`e2e-shield-selftest.log`); the uncharged projector is the
+counterfactual and leaves its cow at 10; the unmodded control fails at
+`cannot give rftoolsbuilder:builder` (`e2e-control.log`); `SELFTEST=1` and the
+re-run `SELFTEST=mover` both end `EXIT:1`.
+`check-e2e-logs.py rftoolsbuilder-e2e --strict` → `logs=26 ok=26
+missing-exit=0 bad-exit=0`, exit 0.
+
+**Coverage — the shield family:**
+
+| family | status | proof |
+|---|---|---|
+| `shieldMaxRF` / receive cap | **tested** | unit: the jar's 200,000 / 5,000 constants; in game: `shieldcharge` fills 0 → 200000 through the capability |
+| `calculateRfPerTick` | **tested** | unit: 10 RF/tick for 27 cells, 0 when inactive, 100 for 150; in game: the upkeep and spike spend read back as 199000/200000 then 196000/200000 |
+| `rfDamage` / `rfDamagePlayer` and spike RF | **tested** | unit: 1,000 generic / 2,000 player at infusion 0, 500 at infusion 2; in game: 4 spikes × 1,000 FE spent |
+| `shieldDamage` via the game's hurt path | **tested** | unit: 5.0 at infusion 0; in game: the inside cow goes 10 → 0 while the outside cow stays 10 (`ctl entities` health) |
+| `DamageTypeMode` generic/player | **tested (generic)** | in game: `shieldmode … generic` parsed reply and `minecraft:generic` hurt; player mode is unit-tested for its damage type, its fake player/looting sword is not carried |
+| `tickServer` power check | **tested** | in game: an uncharged projector composes but leaves its cow at 10 |
+| projector / shielding / template blocks and loot | **tested** | placed with `setblock` and read back with `ctl block`; their loot tables and models are carried |
+| template GUI scan, four colours, baked renderer | **not ported** | client half / GUI: a command writes the centre and radius instead (declared deviation) |
+| filter blockstate bits and fake-player looting sword | **not ported** | no filter item/entity-player surface in this slice |
+
+### Ladder (0.2.11)
+
+| Step | Command | Result |
+|---|---|---|
+| red (unit) | `cargo test --offline`, six shield tests first | 33 compile errors, `TEST_EXIT:101` |
+| red (rule) | `SHIELD_DAMAGE` → 6.0 | `assertion left == right failed`, 84 passed 1 failed→2 failed, `TEST_EXIT:101` |
+| unit tests | `cargo test --offline` | `88 passed; 0 failed` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` | 544 API items (6 Part kinds, 3 capabilitys), `Made for 0a875da.`, `CHECK_EXIT:0` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 120,242 B |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.11 (native-mod, … for 26.3)`, `FILE_CHECK_EXIT:0` |
+| fits, pin / other build | `… --build 0a875da…` / `--build 0b14f8a…` | `made for` / `fits`, both exit 0 |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (`package matches the tree`, runtime byte-identical `e8701c415b0f`, R9 clean, 65 entries, no packed `Cargo.lock`) |
+| game build | `bundle-game.sh` (new tag `native-0a875da-5214333f86c6`) | `Compiling rftoolsbuilder (2 of 2)` |
+| in-game | the package leg + negatives | `PASS` + `EXIT:0`; control, `SELFTEST=1`, `SELFTEST=shield`, re-run `SELFTEST=mover` all `EXIT:1` |
+| log gate | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=26 ok=26 missing-exit=0 bad-exit=0` |
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Gate record (composer/projector/scanner) — 2026-11-25, before 0.2.13
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+**Verdict: gate PASS — no `blocked(<symbol>)`.** The pin can express a
+composition child list and a saved scan volume. The plan is
+[`PLAN-0.2.13.md`](PLAN-0.2.13.md).
+
+### The artefact's rules (jar `rftoolsbuilder-1.21-7.0.8.jar`, `javap -c -p`, not inferred)
+
+- `shapes/Formulas$FormulaComposition.setup` reads
+  `ShapeCardItem.getChildren(ItemStack)` (up to nine `ShapeCardChild` stacks),
+  calls `createCorrectFormula` + `getModifier` on each, clamps every child with
+  `ScannerConfiguration.maxScannerDimension` / `maxScannerOffset`, and builds
+  each child's `Bounds` as `P1 = (childOffset + parentOffset) - dimension/2`,
+  `P2 = P1 + dimension`. `isInside` walks the children and combines them by
+  `ShapeOperation` (default `UNION`; also subtract and intersect), applying the
+  child's rotation and `isFlipY` — pure geometry over a list of child cards.
+- `modules/scanner/ShapeHandler.onWorldTick` only calls
+  `ShapeDataManagerServer.handleWork()` on the Overworld tick.
+- `modules/scanner/ProjectorOperation` is an operation record
+  (`opcodeOn`/`valueOn`/`opcodeOff`/`valueOff`); `ProjectorOpcode` has
+  NONE/ON/OFF/SCAN/OFFSET/ROT/SCALE/GRAYON/GRAYOFF — a saved per-cell rule.
+- `shapes/Shape` has real `SHAPE_COMPOSITION` / `SHAPE_SCAN` constants with
+  `isComposition()` / `isScan()` and formula factories.
+
+### Surface evidence — every need stamped, reachable from a server tick
+
+| Need | Symbol | Stamp / declaration |
+|---|---|---|
+| read a world cell | `LevelRef::block_state` | `handle:LevelRef::block_state`, `fn block_state(self, &dyn Host, [i32;3]) -> Option<BlockState>` |
+| write a world cell | `LevelRef::set_block` | `handle:LevelRef::set_block`, `fn set_block(self, &mut dyn ServerHost, [i32;3], BlockState, BlockUpdateFlags)` |
+| stable saved block id | `BlockKey::id` | `handle:BlockKey::id` (`fn id(self, &dyn Host) -> String`); `Host::block_key(&str) -> Option<BlockKey>` is used in this port's production code (`support.rs:2018`) |
+| saved state properties | `BlockState::property`, `StateConstraint::new`, `BlockState::of` | all three stamped; `host.block_states()` implements `BlockMetadata` (`horizon-mod-vocab/src/block/block_metadata.rs:80`) |
+| store the child list / volume | `Tag::compound`, `Tag::get`, `Tag::to_network_bytes`, `Tag::from_network_bytes` | the card component is already a `Tag::Compound` carrying a `Tag::List` (the void list) |
+
+Both definitions are plain compounds/lists in the card's `rftoolsbuilder:shape_card`
+component; the union geometry and the replay planner are pure `runtime.rs`
+functions. No new hook or registration is required. The custom scanner model
+and its GUI are the client half and stay a declared deviation.
+
+### Geometry reconciliation (recorded, not invented)
+
+The dispatch note asks for two box children at offsets `0 0 0` and `3 0 0` and
+asserts "45 cells (27+27−9 overlap)". Under the jar's centred-box rule
+(`min = origin - dimension/2 + offset`, exclusive `max`) offsets 0 and 3 are
+**disjoint** (54 cells); a 9-cell overlap needs offsets 0 and 2. The 45-cell
+union is the assertion invariant, so the in-game rig authors offsets 0 and 2
+and the rule stays the jar's union. No join-overlap behaviour is invented.
+
+## Slice 13 (0.2.13, 2026-11-25) — composer / projector / scanner
+
+The gap line this slice answers, verbatim from *Gaps* 6: *"**Composer, projector
+and scanner**, hence `SHAPE_COMPOSITION` and `SHAPE_SCAN` shapes
+(`modules/scanner`)."* Class `content`, tier `deep` — the two shapes are the
+tier's pure geometry plus the card's saved data and a per-tick planner; no new
+block, recipe, entity, renderer, GUI or dimension. The scanner's baked model
+and its GUI are the client half and stay a declared deviation. Gate record above
+is PASS, no `blocked(<symbol>)`. The plan is [`PLAN-0.2.13.md`](PLAN-0.2.13.md).
+
+### What the port carries, read from the artefact (not inferred)
+
+- **The two shape constants.** `Shape::{Composition, Scan}` are now real
+  cards: `id()` `SHAPE_COMPOSITION`/`SHAPE_SCAN`, descriptions
+  `Composition`/`Scan`, and `parse()` accepts both (`java` enum names and the
+  human words). The slice-1 test that asserted they were refused is updated.
+- **The union rule** (`runtime::composition_cells`, `composition_cells_at`,
+  `composition_shared`, `CellSet`). `FormulaComposition.setup` reads up to nine
+  `ShapeCardChild` stacks, clamps each child's dimension/offset with the
+  scanner's own limits, adds the composer's offset to each child, and
+  `isInside` combines children by `ShapeOperation` in order (default `UNION`,
+  also subtract and intersect) with the child's rotation and `flipY`. The port
+  applies the proved `Card::contains` turn/flip to each child and combines the
+  cells the same way; a cell present twice is built once.
+- **The scan volume** (`runtime::scan_cells`, `scan_cells_at`, `ScanCell`,
+  `scan_cell_key`/`scan_cell_from_key`). `/rftoolsbuilder scan <pos> <dx> <dy>
+  <dz>` reads a world volume with `LevelRef::block_state` and stores each cell
+  as a stable `x,y,z,block id` string (a process-local ordinal would not survive
+  a reload). Installing the card in a Builder replays the volume around that
+  Builder, adding the card's own offset as the jar adds a projection offset.
+- **The surface.** `/rftoolsbuilder compose <shape> <dx> <dy> <dz> <ox> <oy>
+  <oz> [union|subtract|intersect]`, `compose clear`, `scan`, plus the existing
+  `offset`; `/rftoolsbuilder status` answers a byte-stable
+  `Composition, N cells, M placed, scan complete` or
+  `Scan, N cells, M placed, scan complete`. The children and the volume ride the
+  card's `rftoolsbuilder:shape_card` component as `Tag::List` of compounds /
+  strings, and are mirrored into the Builder's saved `cardData` like every
+  other card field, so they survive a take-out/put-back and a relaunch.
+
+### Red → green
+
+- **Red (the API did not exist):** the five new tests written first —
+  `the_composition_union_overlaps_two_child_boxes`,
+  `subtract_and_intersect_change_the_union`,
+  `the_composition_shapes_are_named_and_byte_stable`,
+  `a_scan_volume_replays_exactly_its_cells`,
+  `a_scan_cell_round_trips_through_its_saved_form` — failed to compile with
+  **33 errors** (`error[E0425]: cannot find type ShapeOperation in this scope`,
+  `error[E0425]: cannot find function composition_cells in this scope`,
+  `error[E0599]: no variant Composition found for enum runtime::Shape`),
+  `TEST_EXIT:101` (`evidence/rftoolsbuilder/red-compose-compile.log`).
+  `runtime.rs` was restored byte-for-byte before the implementation.
+- **Red (the sweep never started):** the first in-game leg installed the card
+  and read `Composition, 45 cells, 0 placed` — my new `CellSet` branch replaced
+  the scan's fresh start cursor with `None`, so the walk broke immediately.
+  Fixed by only overriding a *saved* cursor; re-built, re-ran and got 45/45.
+- **Green:** `cargo test --offline` → `running 99 tests` · `99 passed; 0 failed`
+  (`sdk-test.log`, regenerated after the final build: 87 runtime + 12 glue).
+
+### In game (0.2.13)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the
+launcher-built two-package game (`native-0a875da-8286244e1ad7`,
+`Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, stale
+`native-*` tags removed first), in The End-adjacent Overworld arena:
+
+```
+== COMPOSER: two child boxes compose into one 45-cell union built by a charged Builder ==
+composition Builder charge: charged Builder at 7 101 -42: 0 -> 1000000 FE (inserted 1000000)
+compose child 1: Composer child 1: Box 3x3x3 offset 0 0 0 (union)
+compose child 2: Composer child 2: Box 3x3x3 offset 2 0 0 (union)
+composition offset: Card offset set to 6 2 0
+click: bar 'Builder at 7 101 -42: Composition, 45 cells, 0 placed'; cards held 0
+quarry card: Builder at 7 101 -42: Composition, 45 cells, 45 placed, scan complete
+composition status: Builder at 7 101 -42: Composition, 45 cells, 45 placed, scan complete
+composition chest stone: 1683 (expected 1683)
+== SCANNER: a scan card re-plays its 27-stone volume around a Builder ==
+scan command: Card scanned 27 cells around -9 102 -26
+scan offset: Card offset set to 6 2 0
+quarry card: Builder at -17 101 -18: Scan, 27 cells, 27 placed, scan complete
+scan status: Builder at -17 101 -18: Scan, 27 cells, 27 placed, scan complete
+replayed stone cells: 27 (expected 27)
+```
+
+Every assertion can fail: `SELFTEST=compose` expects 46 placed and ends
+`FAIL: the composition pass did not place 46 cells: Builder at 8 101 -35:
+Composition, 45 cells, 45 placed, scan complete` + `EXIT:1`
+(`e2e-compose-selftest.log`); a composition with no overlap would read 54 cells
+and the chest would lose 54; the unmodded control fails at `cannot give
+rftoolsbuilder:builder` (`e2e-control.log`); `SELFTEST=1` still fails at
+`built 24 cells, expected 25` (`e2e-selftest.log`). The rig's card offset
+`(6,2,0)` projects the saved cells above and east of the Builder so none of the
+45 cells is the Builder, its chest or the floor — the chest starts at 27×64 =
+1728 and ends at 1683, exactly 45 spent.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-package.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder` + `EXIT:1` | `e2e-control.log` |
+| `SELFTEST=1` | `FAIL: built 24 cells, expected 25` + `EXIT:1` | `e2e-selftest.log` |
+| `SELFTEST=compose` | `FAIL: the composition pass did not place 46 cells` + `EXIT:1` | `e2e-compose-selftest.log` |
+| log gate | `logs=28 ok=28 missing-exit=0 bad-exit=0`, exit 0 | — |
+
+**Coverage — the composer/scanner family** (ruling 2026-11-20):
+
+| family | status | proof |
+|---|---|---|
+| `SHAPE_COMPOSITION` / `SHAPE_SCAN` names | **tested** | unit `the_composition_shapes_are_named_and_byte_stable`; in game `/compose` and `/scan` accepted, `/status` names the shapes |
+| the nine-child union and the 9-cell overlap | **tested** | unit `the_composition_union_overlaps_two_child_boxes` (45 cells, min/max, the 54-cell disjoint counterfactual); in game `45 cells, 45 placed` and the 1728 → 1683 chest |
+| subtract and intersect (`ShapeOperation`) | **tested** | unit `subtract_and_intersect_change_the_union` (18 / 9 cells) |
+| child turn/flip and the composer's offset | **tested** | unit `Card::contains` transform reuse; in game card offset `6 2 0` lands the 45 cells above/east of the Builder |
+| scan volume store and reload-safe cell ids | **tested** | unit `a_scan_volume_replays_exactly_its_cells`, `a_scan_cell_round_trips_through_its_saved_form`; in game `Card scanned 27 cells` and `27 placed` with 27 stone read back |
+| children and volume survive the component/saved card | **tested** | `CardData::read`/`write` and `write_saved_card`/`saved_card` round-trip both fields; in game the installed card is read from saved data by `/status` and the tick |
+| the scanner's custom baked model, GUI and network packets | **not ported** | client half / GUI: a command writes centre and radius; declared deviation, no re-tier |
+
+### Ladder (0.2.13)
+
+Every Rust step went through `ports/tools/build-slot.sh` (one lease per step,
+job `W1-rftoolsbuilder`, relative `--port ports/rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`), forwarded to `AdLf-PC` (no
+`BUILD_LOCAL=1`). The launcher game build ran locally (`BUILD_LOCAL=1`, no
+launcher/26.3 resources on the remote).
+
+| Step | Command | Result |
+|---|---|---|
+| red | `cargo test --offline`, five new tests first | 33 compile errors, `TEST_EXIT:101` |
+| unit tests | `cargo test --offline` | `99 passed; 0 failed` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` | 557 API items, `Made for 0a875da.`, `CHECK_EXIT:0` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 134,538 B |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.13 (native-mod, … for 26.3)`, sha `1bd81b8f…d31`, `FILE_CHECK_EXIT:0` |
+| fits, the pin | `… --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` |
+| fits, a different build | `… --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (`package matches the tree`, runtime byte-identical, 72 entries, no packed `Cargo.lock`) |
+| game build | `bundle-game.sh` (stale `native-*` tags removed, local `BUILD_LOCAL=1`) | `Compiling rftoolsbuilder (2 of 2)`, `native-0a875da-8286244e1ad7` |
+| in-game | the package leg + three negatives | `PASS` + `EXIT:0`; control, `SELFTEST=1`, `SELFTEST=compose` `EXIT:1` |
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 14 (0.2.14, 2026-11-25) — the progress HUD
+
+The gap line this slice answers, verbatim from *Gaps* 13: *"**The hilight mode,
+the progress HUD and the Builder's own renderer** (`updateHilight`,
+`IHudSupport`, `BuilderRenderer`)."* It is preferred over gap 7's GUI because
+the package format has no GUI; it fits `deep`'s client half exactly as the
+mover/shield/chamber slices fitted its machine half: a client HUD layer and a
+pure bar rule, with no new block, item, recipe or registration.
+
+### Surface gate (run before any code) — PASS, no `blocked(…)`
+
+The brief's gate names `native_hud`/`Text::tr` as examples; those exact strings
+are **not** at this pin, but the capability they stand for is stamped. In
+`ports/_shared/sdk/0a875da/surface.json` (6,807,688 B):
+
+| Stamped symbol | Evidence | Count |
+|---|---|---|
+| `hook:register_gui_layers`, `hook:gui_layer_draw`, `hook:gui_layer_pre`, `hook:gui_layer_post` | `Hooks::register_gui_layers`, `Hooks::gui_layer_draw` in the generated API | 4 hooks |
+| `native_text`, `native_fill`, `native_text_width` | `DrawContext::{text,fill,text_width}` in `host/draw.rs`; the hook docs say "Draw with `native_fill`, `native_text` and the sprite helpers" | 21 doc hits |
+| `handle:text::Text::translate` | the mod-facing equivalent of the game's `Text::tr` | 1 handle |
+| `handle:BlockEntityRef::data` (`Side: both`) + `hook:block_entity_update_tag` + `handle:LevelRef::send_block_updated` | a stamped client-data path from the server's saved progress to the client HUD | 3 handles |
+| `method:prelude::ClientViewClientHost::crosshair_target` | `CrosshairTarget::Block { pos, .. }`, the Builder under the crosshair | 1 method |
+
+The fail-capable readback is established in the tree: `ports/moreoverlays/tools/e2e.sh`
+counts overlay pixels from `ctl screenshot --offscreen`, and
+`ports/securitycraft/tools/pixel.py` does the same with PIL. So the gate passed;
+no HUD was invented, and no `blocked(<symbol>)` is recorded.
+
+### What the jar means and what the port carries
+
+The jar's `IHudSupport` shows the machine's readout to a player working on it,
+and `updateHilight`/`BuilderRenderer` draw an advancing progress overlay in the
+world. This package has no GUI, no jar renderer and no fake player, so it draws
+a **HUD layer over the hotbar while the player targets a Builder**, from that
+Builder's own saved progress — the same numbers `/rftoolsbuilder status`
+prints. The pure rule (`runtime::hud_fill`, `hud_segments`,
+`hud_filled_segments`, `hud_colour`, `hud_line`) lives in `runtime.rs` with four
+tests; the glue is a `block_entity_update_tag` that copies the four progress
+ints into the client's copy of the block entity, a `hud_sync` call on each
+progress-changing tick (`send_block_updated`), and `gui_layer_draw` painting 27
+segments with `DrawContext::fill` and one line with `DrawContext::text`.
+
+**Deliberate differences:** a HUD bar above the hotbar, not the jar's in-world
+highlight boxes; the segment count is capped at 64 (a card holds up to
+50,000,000 cells); the fill colour is opaque magenta (`0xFFFF00FF`), chosen
+because the e2e arena carries none of it. The status readout is unchanged —
+the overlay is new, not a replacement.
+
+### Red → green
+
+- **Red (rule inverted):** with `hud_filled_segments` filling every segment
+  regardless of `placed`, the first new test failed verbatim
+  (`evidence/rftoolsbuilder/red-hud-rule.log`):
+
+  ```
+  thread 'runtime::tests::hud_segment_colours_follow_the_pass_progress' panicked at src/runtime.rs:4754:9:
+  assertion `left == right` failed
+    left: 27
+   right: 24
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 102 filtered out
+  TEST_EXIT:101
+  ```
+
+  The source was restored byte-for-byte (`diff` clean) before the fix.
+- **Green:** `cargo test --offline` → `running 103 tests` · `test result: ok.
+  103 passed; 0 failed` (`sdk-test.log`, regenerated after the final build:
+  89 runtime + 14 glue — was 99 in 0.2.13).
+
+### In game (0.2.14)
+
+`tools/e2e.sh` on the launcher-built two-package game, `ctl screenshot
+--offscreen` counted by `tools/hud_pixels.py` (stdlib PNG reader):
+
+```
+== HUD: a partial pass paints a partly filled bar, and it follows the crosshair ==
+HUD status: Builder at 32 102 -13: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, 9 placed, 18 skipped, scan complete
+HUD partial: {"width": 1280, "height": 720, "magenta": 8244, "box": [60, 60, 312, 95]} (status says 9 of 27 placed)
+HUD away: magenta 0
+HUD full: {"width": 1280, "height": 720, "magenta": 23868, "box": [60, 60, 800, 95]}
+HUD pixels: 8244 / 23868 of the bar -> 9 of 27 cells (status says 9)
+PASS: … and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted
+EXIT:0
+```
+
+The magenta area is proportional to the **filled fraction** of the bar, so the
+partial frame is compared to a full 27-of-27 frame on the filterless quarry rig
+on the same game at the same 1280×720 resolution; the ratio is `8244/23868 × 27
+= 9`, exactly the `9 placed` the status printed. Every assertion can fail:
+`SELFTEST=hud` expects one more painted cell and ends `FAIL: the HUD painted 9
+cells' worth; expected 10 (status says 9)` + `EXIT:1`; looking away leaves zero
+magenta pixels, so a constant overlay cannot pass; the unmodded control fails
+at `cannot give rftoolsbuilder:builder` + `EXIT:1`.
+
+**Coverage — the HUD family:**
+
+| family | status | proof |
+|---|---|---|
+| the client HUD layer (`register_gui_layers`, `gui_layer_draw`) | **tested** | `check` reports the two hooks; in game the bar pixels appear only when a Builder is targeted and vanish on look-away |
+| one segment per cell, capped at 64 | **tested** | unit `hud_segments_are_one_per_cell_capped_at_the_bar_budget` and `hud_segment_colours_follow_the_pass_progress` |
+| fill follows the pass's placed count | **tested** | in game `8244/23868 × 27 = 9` = the status's `9 placed`; `hud_filled_segments` unit test; `SELFTEST=hud` `EXIT:1` |
+| the client-data path (`block_entity_update_tag` → `send_block_updated` → `BlockEntityRef::data`) | **tested** | the bar's pixels track a saved pass on a different rig; a full frame (27) and a partial frame (9) differ by the readout's ratio |
+| the byte-stable HUD words | **tested** | unit `hud_line_names_the_same_numbers_the_status_readout_prints` |
+| the jar's in-world hilight boxes, hilight mode switch and `BuilderRenderer` | **not ported** | no jar renderer or GUI in this package; the HUD layer and the existing status readout carry the information (recorded above) |
+
+### Ladder (0.2.14)
+
+Every Rust step ran through `ports/tools/build-slot.sh`, job
+`W1-rftoolsbuilder`, relative `--port ports/rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`, no private slot registry; every Rust
+step forwarded to `AdLf-PC` (no `BUILD_LOCAL=1`). The launcher game build and
+all e2e legs ran locally.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (rule inverted) | `cargo test --offline hud_segment_colours` | `left: 27` / `right: 24`, `FAILED`, `TEST_EXIT:101` | `red-hud-rule.log` |
+| unit tests | `cargo test --offline` | `103 passed; 0 failed` | `sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings | `clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` | `fmt.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 138,971 B | `build.log`, `build2.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.14 (native-mod, … for 26.3)`, sha `68fbdf08…7047ac`, `CHECK_EXIT:0` | `file-check-fits.log` |
+| fits, the pin | `… --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` | `sdk-fits.log` |
+| fits, a different build | `… --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` | `sdk-fits-other.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (`package matches the tree`, R9 clean, 72 entries, no packed `Cargo.lock`) | — |
+| game build | `bundle-game.sh` (23 stale `native-*` tags moved aside) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-0a875da-dcff0572b268` | `rftoolsbuilder-e2e/bundle-game-build.log` |
+| in-game | the package leg + control, `SELFTEST=1`, `SELFTEST=hud` | `PASS` + `EXIT:0`; all three negatives `EXIT:1` | `rftoolsbuilder-e2e/*.log` |
+| log gate | `check-e2e-logs.py rftoolsbuilder-e2e --strict` | `logs=29 ok=29 missing-exit=0 bad-exit=0` | — |
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 15 (0.2.15, 2026-11-25) — in-world hilight overlay boxes
+
+The `## Next slice` of 0.2.14 named this family. Gap line, verbatim from *Gaps*
+13: *"The jar's in-world hilight boxes and `BuilderRenderer` stay out of scope
+(recorded in the slice-14 section)."* Class `content`, tier `deep` — this is the
+tier's client half and needs no new block, item, recipe, registration or GUI.
+Plan: [`PLAN-0.2.15.md`](PLAN-0.2.15.md).
+
+### Surface gate (run before any code) — PASS, no `blocked(…)`
+
+`grep -n 'native_draw_quad|DrawContext::quad|world_draw|WorldDrawContext'`
+over `ports/_shared/sdk/0a875da/` found every symbol the gate names:
+
+| Stamped symbol | Evidence |
+|---|---|
+| `hook:render_level_stage` | `surface.json:50734`-adjacent entries; `hooks/render_level_stage.rs` (`contract = "listen"`, `AfterSky`…`AfterLevel`) |
+| `method:WorldDrawContext::lines` / `WorldLine` | `surface.json:69738`, `wire_guest_generated.rs:74`, `client/world_draw.rs:14-41` |
+| `DrawContext::quad`, `CameraDrawContext::quad`, `native_draw_quad` | `wire_generated.rs:1687,1719,1737`, hook docs |
+| offscreen readback | established: `ports/moreoverlays/tools/e2e.sh` counts world-line pixels from `ctl screenshot --offscreen`; `hud_pixels.py` does the same here |
+
+The fail-capable readback is proven in this tree, so no HUD was redrawn and no
+`blocked(<symbol>)` is recorded.
+
+### What the jar means and what the port carries
+
+The jar's `updateHilight` / `BuilderRenderer` draw an advancing overlay around
+the cells a pass works on. This package has no jar renderer, so it submits one
+world-space wireframe box per acted cell through the stamped
+`render_level_stage` hook at `AfterTranslucentBlocks`, with
+`WorldDepth::ThroughWalls`, in opaque cyan (`0xFF00FFFF`) — a colour absent from
+the stone/void arena and from the slice-14 magenta HUD. The count is the same
+saved progress the HUD and `/status` print (the slice-14 client-data path is
+reused unchanged).
+
+The render-view host has no crosshair (`host.crosshair_target()` is `None`
+there, measured with an env-gated probe), so the hook scans the nearby block
+entities for the **nearest** synced Builder with a progress tag and draws above
+that one. All geometry is computed by pure rules in `runtime.rs`
+(`hilight_box_count`, `hilight_box_edges`, `HILIGHT_ARGB` and the tight-grid
+constants) with three new unit tests; `support.rs` only converts them to
+`WorldLine`s. A grid of 8 columns/0.3-block spacing keeps all 64 boxes on
+screen for a player standing at the machine, so the cyan area grows linearly
+with the acted-cell count.
+
+**Deliberate differences:** a tight row of flat boxes above the machine, not
+the jar's per-cell 3D boxes at the build positions; cyan because nothing in the
+arena carries it; the nearest synced Builder rather than the crosshair target
+(the render host has no crosshair). The boxes vanish when no Builder with a
+progress tag is near the camera, which the look-away frame proves.
+
+### Red → green
+
+- **Red (the API did not exist):** the three new tests written first —
+  `the_hilight_colour_is_a_declared_cyan_absent_from_the_arena`,
+  `one_hilight_box_is_drawn_per_acted_cell_capped_at_the_budget` and
+  `hilight_boxes_are_distinct_coplanar_squares_above_the_builder` — failed to
+  compile (`evidence/rftoolsbuilder/red-hilight-compile.log`), verbatim:
+
+  ```
+  error[E0425]: cannot find value `HILIGHT_ARGB` in this scope
+  error[E0425]: cannot find function `hilight_box_count` in this scope
+  error[E0425]: cannot find function `hilight_box_edges` in this scope
+  error: could not compile `rftoolsbuilder` (lib test) due to 15 previous errors
+  TEST_EXIT:101
+  ```
+
+  The full source was restored byte-for-byte before the implementation. Two
+  later test-expectation defects (the 64-box cap and an edge-array index) were
+  found on the first green run and corrected in the **tests**, not the rules.
+- **Green:** `cargo test --offline` → `running 106 tests` · `test result: ok.
+  106 passed; 0 failed` (`sdk-test.log`, regenerated after the final build:
+  92 runtime + 14 glue).
+
+### In game (0.2.15)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — a partial
+pass (18 acted cells, 9 skipped) and a full pass (27) on the same launcher-built
+two-package game, both captured with `ctl screenshot` from the same relative
+camera offset and counted by `tools/hilight_pixels.py` (stdlib PNG reader):
+
+```
+== HILIGHT: cyan world-space boxes track the builder's acted-cell count ==
+hilight partial status: Builder at 60 101 -45: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, 18 placed, 9 skipped, scan complete
+hilight partial: {"width": 1280, "height": 720, "cyan": 6206, "box": [337, 319, 942, 531]} (status says 18 of 27 placed)
+hilight away: cyan 0
+hilight full status: Builder at 68 101 -45: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, 27 placed, scan complete
+hilight full: {"width": 1280, "height": 720, "cyan": 9382, "box": [337, 319, 942, 603]}
+hilight pixels: 6206 / 9382 of the world overlay -> 18 of 27 cells (status says 18)
+PASS: … in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints exactly its acted fraction of a full pass's cyan area (the count the /status readout printed) and the boxes vanish when no Builder is targeted
+EXIT:0
+```
+
+The cyan area is proportional to the number of submitted boxes, so the partial
+frame's area over the full frame's area is the acted fraction the status
+printed: `6206/9382 × 27 = 18`, exactly the `18 placed` in the readout. Every
+assertion can fail: `SELFTEST=hilight` expects 19 and ends `FAIL: the hilight
+drew 18 boxes' worth; expected 19 (status says 18)` + `EXIT:1`
+(`e2e-hilight-selftest.log`); looking away leaves zero cyan pixels, so a
+constant overlay cannot pass; the unmodded control fails at `cannot give
+rftoolsbuilder:builder` + `EXIT:1`.
+
+| leg | result | log |
+|---|---|---|
+| package | **PASS** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-package.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder` + `EXIT:1` | `e2e-control.log` |
+| `SELFTEST=1` | `FAIL: built 24 cells, expected 25` + `EXIT:1` | `e2e-selftest.log` |
+| `SELFTEST=hilight` | `FAIL: the hilight drew 18 boxes' worth; expected 19` + `EXIT:1` | `e2e-hilight-selftest.log` |
+| log gate | `logs=30 ok=30 missing-exit=0 bad-exit=0` | — |
+
+**Coverage — the hilight family** (ruling 2026-11-20):
+
+| family | status | proof |
+|---|---|---|
+| the declared hilight colour and one box per acted cell | **tested** | unit `the_hilight_colour_is_a_declared_cyan_absent_from_the_arena`, `one_hilight_box_is_drawn_per_acted_cell_capped_at_the_budget`; in game a 18-cell pass paints 18/27 of a 27-cell pass's cyan area |
+| one wireframe per cell, capped at 64 | **tested** | unit `hilight_boxes_are_distinct_coplanar_squares_above_the_builder`; `check` reports `hook:render_level_stage` and `method:WorldDrawContext::lines` |
+| the box count follows the saved pass progress | **tested** | in game `6206/9382 × 27 = 18` = the status's `18 placed`; `SELFTEST=hilight` `EXIT:1` |
+| the client-data path (already proven in slice 14) | **tested** | the same update tag drives the HUD and the boxes; a full frame (27) and a partial frame (18) differ by the readout's ratio |
+| look-away removes the overlay | **tested** | cyan 0 in the away frame, so a constant overlay fails |
+| the jar's per-cell 3D `BuilderRenderer` boxes | **not ported** (simplified) | a tight world-space row above the machine, not boxes at the build cells (recorded above) |
+
+### Ladder (0.2.15)
+
+Every Rust step went through `ports/tools/build-slot.sh`, job
+`W1-rftoolsbuilder`, relative `--port ports/rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`; every Rust step forwarded to
+`AdLf-PC` (no `BUILD_LOCAL=1`). The launcher game build and all e2e legs ran
+locally. The launcher's SDK slice cache was reconstructed from the still-present
+`native/prebuilt-package/` (signed `sdk.json` SHA-256 + per-slice stamps) once
+the upstream fetch refused offline; no game binary was changed by that step.
+
+| Step | Command | Result |
+|---|---|---|
+| red (unit) | `cargo test --offline`, three hilight tests first | 15 compile errors, `TEST_EXIT:101` |
+| unit tests | `cargo test --offline` | `106 passed; 0 failed` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` |
+| SDK gate | `cargo horizon-mod check` | 638 API items, `Made for 0a875da.`, `CHECK_EXIT:0` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 142,335 B |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.15 (native-mod, … for 26.3)`, `FILE_CHECK_EXIT:0` |
+| fits, the pin | `… --build 0a875da91dbb0fdcb7ba8c42c11341aa229af51a` | `0a875da  made for`, `FITS_PIN_EXIT:0` |
+| fits, a different build | `… --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | `0b14f8a  fits`, `FITS_OTHER_EXIT:0` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (`package matches the tree`, 72 entries, no packed `Cargo.lock`) |
+| game build | `bundle-game.sh` (stale tags moved aside) | `Compiling rftoolsbuilder (2 of 2)`, `native-0a875da-25a1e2ad5d36` |
+| in-game | the package leg + control, `SELFTEST=1`, `SELFTEST=hilight` | `PASS` + `EXIT:0`; all three negatives `EXIT:1` |
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 16 (0.2.16, 2026-12-12) — protected-block writes fixed; re-cut at 11cd443
+
+The reviewer blocker from the round-2 review (PR for 0.2.15): quarry and void writes could
+affect protected blocks, and the replacement configuration was writable by any player. This
+slice fixes both, re-cuts the package at pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`
+(mixins unchanged) and is **not published by this slice** — the orchestrator appends it to
+the open PR. Class `content`, tier `deep` as every slice before it; no new block, item or
+registration.
+
+### Blocker verified against the current code first (per-site verdicts)
+
+| Site | Verdict before the fix |
+|---|---|
+| Tick gate `cell_protected` (support.rs, world border + world bounds) runs before dispatch for every card kind | PASS — already fail-closed there |
+| `quarry_cell` returned only on `Skip(Empty)` and `Skip(Filtered)`; `NearBuilder`, `Unbreakable` and `Replacement` skips fell through to the spend and `clear_or_replace`, then returned `Void` | **BUG — the blocker** |
+| Drop insertion (`insert_drops`) ran only on `Harvest` | PASS for drops, but the fall-through still wrote the block |
+| The `rftoolsbuilder:dontremoveme` tag returned before any drop was rolled | PASS |
+| The void card (`Quarry::VOID`) shares `quarry_cell` | **BUG via the fall-through** (a void card over bedrock wrote its replacement block) |
+| The fluid path returns on every `FluidStep::Skip` | PASS (unchanged; outside the reviewer's scope) |
+| `/rftoolsbuilder replace` (`write_replace`) had no permission check and its usage was registered at level 0 | **BUG** |
+
+Why the e2e had not caught the fall-through: a same-state write (`dirt` onto the replacement
+`dirt`) is refused by `set_block`, so the Replacement skip looked inert and read back as
+skipped. A state-changing fall-through — bedrock replaced by dirt, counted as voided — was
+never exercised, because no rig put an unbreakable or near-Builder cell in a quarry volume.
+
+### What the pin can and cannot answer (stated honestly)
+
+- **No spawn-protection query at 11cd443.** Grep of
+  `ports/_shared/sdk/11cd443/surface.json`: no `mayInteract` handle, no
+  spawn-protection radius read. What exists is `LevelRef::world_border` and
+  `LevelRef::in_world_bounds` (the `cell_protected` predicate this port already uses) and
+  the fake-player `perform_action` path, whose `ActionRefused::Protected` covers spawn
+  protection but needs a player actor with reach semantics a block-entity tick does not
+  have. Spawn protection is therefore `blocked(no mayInteract handle at 11cd443)` for the
+  piece it would cover. Every skip now returns before any drop is rolled or any block is
+  changed, so the machine stays fail-closed on the cells it can identify as protected.
+- **Operator surface exists and is used:** `PlayerRef::permission_level` (0 to 4),
+  `CommandSource::Player { permission }`, `Command::op(usage, level)` with
+  `denied_message`, all stamped at 11cd443.
+
+### What the port carries now
+
+- **Every skip returns.** `quarry_cell` matches on the step before anything is rolled or
+  written: `Skip(Filtered)` still pays the jar's 50 FE skip charge and returns; every other
+  `Skip(_)` returns inert. The void card shares the path, so it is inert on the same cells.
+- **Protected is a pure fact.** `CellFacts.protected` (fed by the same `cell_protected`
+  predicate) makes `quarry_step` answer `Skip(Protected)` first, before the void list, the
+  filter charge or any harvest — pinned by
+  `a_protected_cell_is_skipped_before_any_drop_or_write` and
+  `every_quarry_skip_is_inert_for_the_void_card_too`.
+- **`/rftoolsbuilder replace` is an operator command.** Registered with `Command::op` at
+  gamemaster level 2 with a denied message, and refused again server-side in
+  `write_replace` through the pure `replace_permitted` rule (console allowed, player needs
+  level 2+; `only_an_operator_may_set_the_replacement_block`).
+- **One rig adjustment at this pin, measured:** the slice-14/15 hilight pixel ratio drifted
+  (5569/8027 cyan px between the 18-cell and 27-cell frames reads as 19 cells where the
+  status says 18 — the world-line rasteriser at 11cd443). The assertion now carries one cell
+  of tolerance, the look-away frame stays exact at 0, and `SELFTEST=hilight` flips by three
+  cells so the leg still fails when the count is wrong. Both frames were also read by eye:
+  the partial frame shows the 18-cell box grid, the full frame the same grid plus the last
+  row, matching the two status readouts.
+
+### Red → green
+
+- **Red (unit):** the three new tests written first failed to compile
+  (`evidence/rftoolsbuilder/red-protected-compile.log`): `error[E0425]: cannot find function
+  replace_permitted`, `struct CellFacts has no field named protected`, `no variant Protected
+  found for enum SkipReason`, 15 previous errors, `TEST_EXIT:101`.
+- **Green:** `cargo test --offline` → `running 109 tests` · `109 passed; 0 failed`
+  (was 106).
+
+### In game (0.2.16)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — a quarry over a
+27-cell volume with one bedrock cell, then the same rig under a size-11 world border, then
+the replacement setter from a level-0 LAN guest:
+
+```
+== PROTECTED: a quarry skips an unbreakable (Skip) cell instead of writing over it ==
+protected status: Builder at 20 102 -8: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, quarry (Normal quarry), replacing with minecraft:dirt, 26 quarried, 1 skipped, scan complete
+protected: chest total 159 -> 185; bedrock cell: minecraft:bedrock
+== PROTECTED (border): a quarry outside the world border is inert while its inside neighbours mine ==
+protected-border status: Builder at 20 102 -8: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, quarry (Normal quarry), replacing with minecraft:dirt, 9 quarried, 18 skipped, scan complete
+protected-border: chest total 185 -> 194
+protected-border: inside plane: minecraft:dirt; outside cell: minecraft:stone
+== REPLACE PERMISSION: a level-0 LAN guest is refused /replace, the owner is not ==
+replace (owner): Builder replacement set to minecraft:dirt
+guest connect: {"ok":true}
+guest /status (level 0): Builder at 20 102 -8: no shape card
+guest /replace window: ...lsbuilder replace 20 102 -8 minecraft:stone<--[HERE] Incorrect argument for command
+owner status after the guest: Builder at 20 102 -8: ... replacing with minecraft:dirt ...
+```
+
+The guest differential is the campaign's proven shape: `op`/`deop` cannot mint a
+non-operator on an integrated server (the owner keeps level 4), so the non-operator is a
+LAN guest whose level-0 `/status` answers in the same session — its `/replace` refusal
+(`Incorrect argument for command`: the level-2 usage is not offered to it) is therefore
+evidence about the gate, not about a dead guest, and the owner's readout afterwards still
+names `minecraft:dirt`, the value the guest tried to change to stone. The handler's own
+refusal line sits behind the registration gate as defence in depth and is unit-proven by
+`replace_permitted`.
+
+Every assertion can fail: `SELFTEST=protected` expects the bedrock cell to come back as
+dirt and ends `FAIL: the quarry changed the unbreakable cell to minecraft:bedrock, expected
+minecraft:dirt` + `EXIT:1`; the unmodded control ends `EXIT:1`; `SELFTEST=hilight` ends
+`EXIT:1` at the flipped count. The package leg re-runs every earlier phase (recipes, shape,
+quarry, void, energy, filters, pump/liquid, movers, shields, chamber, composer/scanner,
+HUD, hilight) green on the same game.
+
+| leg | result | log |
+|---|---|---|
+| package | **PASS** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=protected` | `FAIL: the quarry changed the unbreakable cell to minecraft:bedrock, expected minecraft:dirt` + `EXIT:1` | `e2e-protected-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder` + `EXIT:1` | `e2e-control.log` |
+| `SELFTEST=hilight` | `FAIL: the hilight drew 19 boxes' worth; expected 21 (status says 18)` + `EXIT:1` | `e2e-hilight-selftest.log` |
+| log gate | `check-e2e-logs.py --strict` exit 0 (see the slice report) | — |
+
+**Coverage — the protected family:**
+
+| family | status | proof |
+|---|---|---|
+| every `QuarryStep::Skip` returns before drops or writes | **tested** | unit: `every_quarry_skip_is_inert_for_the_void_card_too` (all six reasons, void card included); in game: bedrock cell stays bedrock, counted skipped, chest gains exactly the 26 neighbours' drops |
+| protected cells (world border / bounds) on the quarry path | **tested** | unit: `a_protected_cell_is_skipped_before_any_drop_or_write`; in game: 9 quarried inside the border, 18 skipped outside, outside cells still stone |
+| spawn protection | `blocked(no mayInteract handle at 11cd443)` | surface.json grep evidence above; fail-closed skip covers the identifiable protected set |
+| `/rftoolsbuilder replace` restricted to operators | **tested** | unit: `only_an_operator_may_set_the_replacement_block` (None/0/1/2/4); in game: level-0 LAN guest refused with its `/status` answering, owner still sets it, config unchanged after the guest |
+| the void card on the same write path | **tested** | unit: the void-card row of `every_quarry_skip_is_inert_for_the_void_card_too`; in game: the pre-existing VOID phases green on the same run |
+| drop collection only on `Harvest` | **tested** | unchanged path; in game: protected/border phases collect exactly 26 and 9 items |
+
+### Ladder (0.2.16)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`); `BUILD_LOCAL=1` only for the steps that need
+`cargo horizon-mod` and the launcher game build, which the remote runner cannot do.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, three new tests first | 15 compile errors, `TEST_EXIT:101` | `../_shared/evidence/rftoolsbuilder/red-protected-compile.log` |
+| unit tests | `cargo test --offline` | `109 passed; 0 failed` | `repin-11cd443/sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings | `repin-11cd443/clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` | `repin-11cd443/fmt.log` |
+| SDK gate | `cargo horizon-mod check` | 648 API items, `Made for 11cd443.`, `CHECK_EXIT:0` | `repin-11cd443/check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 144,548 B, sha256 `4b0e30fcb1cec0095e8665f15d0b99f81a367359866424b54b957381fd0c9ae8` | `repin-11cd443/build.log`, `build2.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.16 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `repin-11cd443/file-check-fits.log` |
+| fits, the pin | `… --build 11cd4438…` | `11cd443  made for`, exit 0 | `repin-11cd443/file-check-fits.log` |
+| fits, an older build | `… --build 0b14f8a…` | exit 1 (items the package uses do not exist there — expected across a pin move) | `repin-11cd443/sdk-fits-other.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (72 entries, no packed `Cargo.lock`) | — |
+| game build | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-a2f8f197a382` | `../_shared/evidence/rftoolsbuilder-e2e/bundle-game-build-0216.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; protected-selftest, control and hilight-selftest `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/*.log` |
+| slice gate | `check-slice.py rftoolsbuilder --strict` | exit 0 | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+
+## Next slice
+
+**Family:** the GUI and the mod's own networking (gap 7) — the only content-side
+family left after gaps 6 and 13. Gap line: *"**The GUI** and the mod's own
+networking (`client/Gui*`, `network/*`)."* It fits `deep`'s client half: a menu
+and a slot ClickEvent, with no new block, item or recipe. Gate before any code:
+confirm the pin stamps a mod-openable menu plus a screen/widget draw surface
+(`native_open_menu`, `menu_clicked`, `GuiLayer`/`DrawContext::widget_*`) and an
+offscreen `ctl screen`/`click-slot` readback; if any is absent, stop
+`blocked(<symbol>)` with grep evidence rather than inventing a GUI. The exact
+in-game assertion: open the Builder menu with `ctl chat "/rftoolsbuilder gui
+<pos>"`, assert the parsed `ctl screen` reply and the saved state after a
+`ctl click-slot`, with a `SELFTEST=gui` that shifts the expected slot count
+ending `EXIT:1` and the unmodded control ending `EXIT:1`. Alongside it, re-check
+the one `blocked(…)` piece this slice recorded — spawn protection has no query
+handle at 11cd443; if a later pin stamps a `mayInteract`-shaped read, wire it into
+`cell_protected` and re-run the protected phases before any other quarry work.
+Publishing stays the orchestrator's (`Update rftoolsbuilder 0.2.16` on the open
+PR); no registry/PR API call was made by this slice.

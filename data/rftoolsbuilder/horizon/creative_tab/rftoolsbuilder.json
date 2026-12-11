@@ -4,7 +4,11 @@
     "rftoolsbuilder:builder",
     "rftoolsbuilder:shape_card_def",
     "rftoolsbuilder:mover",
-    "rftoolsbuilder:mover_controller"
+    "rftoolsbuilder:mover_controller",
+    "rftoolsbuilder:shield_projector",
+    "rftoolsbuilder:shield_block",
+    "rftoolsbuilder:shield_template_block",
+    "rftoolsbuilder:space_chamber_controller"
   ],
   "title": "itemGroup.rftoolsbuilder"
 }
