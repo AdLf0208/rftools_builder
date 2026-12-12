@@ -26,8 +26,9 @@ mod support;
 
 use mod_api::{
     self, ClientHost, ComponentTypesEvent, Flow, GuiLayerDrawEvent, Hooks, HostSide,
-    RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
-    RenderLevelStageEvent, RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    PlayerContainerOpenEvent, RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar,
+    RegistrationContext, RenderLevelStageEvent, RightClickBlockEvent, RunModCommandEvent,
+    ServerHost,
 };
 
 /// The mod holds no state of its own: a Builder's progress is its block
@@ -57,6 +58,15 @@ impl Hooks for Mod {
     /// `/rftoolsbuilder shape` and `/rftoolsbuilder status`.
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         support::on_register_commands(event);
+    }
+
+    /// A player opened the Builder menu: hand it the buffer's current FE.
+    fn player_container_open(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerContainerOpenEvent<'_>,
+    ) {
+        support::on_player_container_open(host, event);
     }
 
     /// The bodies of `/rftoolsbuilder shape|status`.

@@ -1916,7 +1916,12 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
    placement stay out of scope (the slice-12 section records the differences).
 6. **Composer, projector and scanner**, hence `SHAPE_COMPOSITION` and
    `SHAPE_SCAN` shapes (`modules/scanner`).
-7. **The GUI** and the mod's own networking (`client/Gui*`, `network/*`).
+7. **The GUI** and the mod's own networking (`client/Gui*`, `network/*`). **Container half
+   carried 2026-12-12** (slice 17, 0.2.17): the Builder menu (card/filter slots, energy bar,
+   restart button) via `/rftoolsbuilder gui <pos>`. What remains is blocked per part in the
+   slice-17 section: no item-scoped screen hook for `GuiShapeCard` (the `screen` hook is
+   block-keyed), no toggle/choice/list widget kinds (`Widget` is `Button`/`TextField` only)
+   for the mover/shield/scanner lists, and no shape-preview renderer equivalent.
 8. ~~**The liquid/pump cards** and fluid handling (`placeLiquidBlock`,
    `pumpBlock`, `consumeLiquid`).~~ **Carried 2026-11-24** (slice 9, 0.2.9): the
    `pump`/`pump_clear`/`liquid` card types, the Builder's own 64-bucket fluid tank
@@ -2008,12 +2013,33 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 ## Publishing
 
 MIT, rank 0. The current artifact is `ports/rftoolsbuilder/rftoolsbuilder.hmod`
-(**144,548 B**, `4b0e30fcb1cec0095e8665f15d0b99f81a367359866424b54b957381fd0c9ae8`), version **0.2.16** — an **update** of the entry
+(**150,625 B**, `a870de8bfb7b41592c252da96476aa4984aef80ad062273d5f9a9c7f1ce7e213`), version **0.2.17** — an **update** of the entry
 this campaign owns (`Add rftoolsbuilder 0.2.0`, PR #1276, then 0.2.2 merged; 0.2.3 through
-0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.16` and
+0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.17` and
 the body names the superseded PR. Versions 0.2.11–0.2.14 were verified but stayed
 unpublished; **no registry or PR API call was made by this slice**. Publishing
 still needs the maintainer's approval (ARCHITECTURE.md §8).
+
+**Changelog (0.2.17) — supersedes 0.2.16:**
+
+- **The Builder GUI (gap 7, container half).** `/rftoolsbuilder gui <pos>` opens the Builder
+  menu (`GuiBuilder`'s container): the card and filter slots, the energy bar from the menu's
+  data slot and the restart button. The pure rules (`gui_restart`, `gui_button_at`,
+  `gui_energy_data`, the slot layout) are in `runtime.rs` with five new tests; the glue is
+  the proven block-menu route (`ModContainer.menu` + the content menu file
+  `data/rftoolsbuilder/horizon/menu/builder.json` + `screen`/`screen_draw`/`screen_click`/
+  `menu_button`). The hand interactions keep their meaning (the right-click hook still
+  cancels first); the menu is asked for by command, not by opening on every click.
+- **A container change now persists.** `sync_card` adopted an outside slot change (a menu or
+  hopper click) for one tick but never wrote it back, so the saved card re-mirrored into the
+  slot and undid it. The adoption is written through `write_saved_card` now — found by the
+  GUI take-out leg, which failed exactly there before the fix.
+- 114 tests (was 109), clippy `-D warnings` clean, `check` 0 (717 API items); in game
+  `PASS` + `EXIT:0` with the menu opening on its two slots (card in slot 300), the restart
+  button re-running a finished pass (1 placed, 26 skipped, broken centre cell replaced) and
+  click-slots taking the card out (`no shape card`) and putting it back; `SELFTEST=gui` and
+  the unmodded control both `EXIT:1`. The card screen, the chamber/mover/shield/scanner
+  GUIs and the mod's packets stay blocked per part (slice-17 section).
 
 **Changelog (0.2.16) — supersedes 0.2.15:**
 
@@ -3033,22 +3059,177 @@ Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
 
+## Slice 17 (0.2.17, 2026-12-12) — the Builder GUI: gate first, container half
+
+The `## Next slice` of slice 16 named gap 7: *"**The GUI** and the mod's own networking
+(`client/Gui*`, `network/*`)... confirm the pin stamps a mod-openable menu plus a
+screen/widget draw surface (`native_open_menu`, `menu_clicked`, `GuiLayer`/`DrawContext::widget_*`)
+and an offscreen `ctl screen`/`click-slot` readback; if any is absent, stop
+`blocked(<symbol>)`... rather than inventing a GUI."* This slice ran that gate first, per part,
+then implemented the part the gate passed. Class `content`, tier `deep` as every slice before
+it; no new block, item or recipe. **Not published by this slice** — the orchestrator appends
+0.2.17 to the open PR.
+
+### The jar's GUI/network inventory (re-derived from the jar, not the name)
+
+`rftoolsbuilder-1.21-7.0.8.jar`, 615 entries (`javap -p` per class):
+
+| Family | Jar surface |
+|---|---|
+| `GuiBuilder` (container 180x152, `builder.gui`) | card (`SLOT_TAB`) + filter (`SLOT_FILTER`) container slots, energy bar; widgets bound to `rftoolsbuilder:builder_data`: mode choicelabel (Copy/Move/Swap/Back/Collect), rotate choicelabel (0/90/180/270), anchor0-3 image choices, silent/support/entity/loop/wait/hilight image toggles, redstone image choice, `?` card-gui button, level/`restart` button |
+| `GuiShapeCard` (item screen, `BaseScreen`) | shape + solid choicelabels, dim/offset text fields, void toggles (7 blocks + tagMatching), `ShapeRenderer` 3D preview with mouse rotate/scroll; edits the held card or the card in a Builder slot (`fromTE`) |
+| `GuiChamberDetails` (item screen) | block/entity count+cost lists from `PacketChamberInfoReady` |
+| `GuiMover` (container) | name text field, connections label, D/U/N/S/W/E direction toggles |
+| `GuiMoverController` (container 256x236) | energy bar, Scan/Move buttons, nodes + vehicles widget lists, offset integer fields |
+| `GuiVehicleBuilder` (container) | create button over the vehicle lists |
+| `GuiComposer` / `GuiProjector` / `GuiScanner` (containers) | operation/rotation choicelabels, text fields, toggles, shape preview; shape data over `PacketRequestShapeData`/`PacketReturnShapeData`/`PacketReturnExtraData` |
+| `GuiShield` (container) | texture/visibility/action/type/damage choicelabels, filter widget list + add/del/up/down buttons, colour selector, energy bar |
+| `network/*` (12 payload records) | builder: `PacketOpenBuilderGui(pos)`, `PacketOpenCardGuiFromBuilder`, `PacketCloseContainerAndOpenCardGui(builderPos)`, `PacketUpdateCardInPlayer(stack)`, `PacketUpdateCardInInventory(pos, slot, stack)`, `PacketChamberInfoReady(maps)`; mover: `PacketClickMover`, `PacketGrabbedEntitiesToClient`, `PacketSyncVehicleInformationToClient`; scanner: `PacketRequestShapeData`, `PacketReturnShapeData`, `PacketReturnExtraData`; shield: `PacketNotifyServerClientReady(pos)` (plus `IShapeParentGui`, `ShapeGuiTools`) |
+
+### Surface gate at pin 11cd443 (per part, grep evidence in `surface.json` + api-source)
+
+| Part | Verdict |
+|---|---|
+| Mod-openable menu | **PASS** — `handle:PlayerRef::open_menu` (block menu against a block entity) and `handle:PlayerRef::open_mod_menu` + `MenusServerHost::open_menu` (typed menu) are stamped; the block-menu route is proven in game by `rftoolsstorage` (padlock) and `bibliocraft` (bookcase/shelf) at this pin, including the finding that the engine's plain-click path does not open a mod block menu, so the mod asks (`PlayerRef::open_menu`) |
+| Screen/widget draw | **PASS for the container screen** — `hook:screen` (replace, block-keyed) lays out slots, `hook:screen_draw` draws with `DrawContext` (`fill`/`text`/`sprite`, and `widget_button`/`widget_text_field` draw forms), `hook:gui_layer_draw` already carries slice 14. **FAIL for widget kinds**: `type:client::widgets::Widget` is `Button`/`TextField` only — no ToggleButton, ChoiceLabel, ImageChoiceLabel, WidgetList or Slider kind exists to bind to BuilderData/MoverData/ShieldData (0 hits for those kinds in `surface.json` types). Container buttons/toggles are instead expressible as drawn rects + `hook:screen_click` -> `hook:menu_button` (the `rftoolsstorage` padlock and the `securitycraft` keypad prove the path in game) |
+| Click events | **PASS** — `hook:menu_clicked` (typed-menu clicks), `hook:menu_button` (container button presses, server, block entity out of the world), `hook:screen_click` (client hit test) all stamped |
+| Offscreen `ctl` readback | **PASS** — `ctl screen` (screen/title/slots), `ctl ui` (gui size + widgets), `ctl click-slot`, `ctl click-at` are in the pin's `horizon-ctl-commands.md` and proven `--offscreen` by the `securitycraft` keypad, `rftoolsstorage` storage/tablet and `bibliocraft` bookcase legs |
+| Item-scoped screen (`GuiShapeCard`, `GuiChamberDetails`) | **blocked(no item-scoped screen hook at 11cd443)** — `hook:screen` is keyed by block (`block: &'a str`); the only item screen route is the typed host menu (`open_menu` item rows), which has no text fields, no choicelabels and no shape preview. The client-only `mod_screen_open` screen + `Widgets` (Button/TextField) exists, but binding it to a held stack needs a client->server payload write-back of the stack (`PacketUpdateCardInPlayer`'s job) with no proven held-stack route, and the `ShapeRenderer` mouse-rotate preview has no named equivalent (`DrawContext::entity`/`draw_scene` draw a scene, not an editable shape preview the jar's renderer drives) |
+| Widget lists (`GuiMoverController` nodes/vehicles, `GuiShield` filters, `GuiChamberDetails` lists) | **blocked(no WidgetList kind at 11cd443)** — `Widget` variants are Button/TextField only (above) |
+| Mod networking packets | **typed payloads exist** (`PayloadsRegistrar::add_typed_payload`, `ToServer`/`ToClient`, `queue_payload_to_server`) — not blocked as a mechanism, but every packet above serves a screen in the two blocked rows, so none is carried until its screen is |
+| BuilderData flag/mode widgets (mode/rotate/anchor/redstone/support/entities/loop/wait/hilight/silent) | **not drawn** — they name saved modes this package does not carry for the Builder (the Copy/Move/Swap family lives on the space-chamber controller, slice 12; wait/hilight are fixed behaviours of slices 14-15). A button for a state the tick ignores would be an invented GUI, so the menu draws only what the block entity answers: slots, energy, restart |
+
+Two gate findings worth keeping: without the content menu file
+(`data/rftoolsbuilder/horizon/menu/builder.json`, `{"slots": 2, "data_slots": 1}`) the menu
+type does not exist and `PlayerRef::open_menu` answers `Ok(false)` — measured by the probe
+("the Builder GUI could not be opened", `screen: "playing"`), then by the same probe after
+adding the file ("Builder GUI opened at 20 102 0", `screen: "container"`, title `Builder`,
+slots 300/301). And the engine's plain-click menu path does not open a mod block's menu at
+this pin (bibliocraft's measurement), so the menu is opened by the mod from
+`/rftoolsbuilder gui <pos>` and the existing hand interactions are untouched.
+
+### What the port carries now
+
+- **The menu.** `ModContainer.menu = Some("rftoolsbuilder:builder")` plus the content menu
+  file (2 slots, 1 data slot). `BlockEntityPart::screen` lays the card and filter slots out
+  over the player inventory; `screen_draw` paints the title, the energy bar (the data slot,
+  FE in thousands so it survives the 16-bit wire form) and the Restart button;
+  `screen_click` hit-tests the button (left button only) and `menu_button` applies the pure
+  `gui_restart` rule on the server. `player_container_open` hands the menu the buffer's
+  current FE. `/rftoolsbuilder gui <pos>` opens it for the calling player and refuses the
+  console and a non-Builder cell with the port's generic words.
+- **Restart is the jar's `restartScan` for this package:** progress counters to zero,
+  done/refusal cleared, cursor cleared (the tick's `Scan::start`), while the card
+  fingerprint, cached cell count, chunk ticket and lifetime FE totals stay.
+- **Defect found by the new leg, fixed in the port:** `sync_card` adopted an outside
+  container change (a menu click) for one tick but never wrote it back through
+  `write_saved_card`, so the saved card re-mirrored into the slot and undid the change. The
+  adoption is persisted now. A user would have seen a card taken out of the GUI reappear in
+  the slot (and `/status` keep naming it); the take-out leg fails without the fix.
+
+### Red → green
+
+- **Red (unit):** five new GUI tests written first failed to compile
+  (`evidence/rftoolsbuilder/red-gui-compile.log`): `GuiState`, `GUI_RESTART_RECT`,
+  `gui_restart`, `gui_button_at`, `gui_energy_data`, `gui_slot_positions` and the layout
+  consts missing, 32 errors, `TEST_EXIT:101`.
+- **Green:** `cargo test --offline` → `114 passed; 0 failed` (was 109).
+- **Red (in game):** the first full-suite run reached the GUI leg and failed at the take-out
+  assertion — status still named the card (`27 cells, 0 placed, 27 skipped`) after a
+  menu click-slot took it out, because the tick re-mirrored the saved card (above). After
+  the `sync_card` write-back the same leg reads `no shape card`, then the card back.
+
+### In game (0.2.17)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — a charged Builder
+whose 3x3x3 pass completed (27 placed), then the menu, then a broken centre cell and the
+Restart button, then the card clicked out and back in:
+
+```
+gui rig status: Builder at 76 101 -64: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, 27 placed, scan complete
+gui open: Builder GUI opened at 76 101 -64
+gui screen json: {"screen":"container","title":[...,"text":"Builder"],"slots":[{"item":"rftoolsbuilder:shape_card_def","slot":300,...},{"item":null,"slot":301}]}
+gui restart press at 173,104 (gui size 427x240)
+gui restart action bar: Builder: scan restarted
+gui after restart status: Builder at 76 101 -64: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, 1 placed, 26 skipped, scan complete
+gui take-out: card slot 300 -> inventory slot 9
+gui after take-out status: Builder at 76 101 -64: no shape card
+gui put-back: inventory slot 9 -> menu slot 300
+gui after put-back status: Builder at 76 101 -64: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, 0 placed, 27 skipped, scan complete
+PASS: ... (full leg, all prior phases green on the same run)
+EXIT:0
+```
+
+Vision: `e2e-gui-menu.png` was opened with the image reader — it shows the Builder title,
+the green energy bar reading `986000 FE`, the card's item icon in the first container slot
+with the second empty, the Restart button and the player inventory below, agreeing with the
+parsed `ctl screen` reply (container `Builder`, slot 300 = the card, slot 301 empty) and
+with the rig's charge minus the pass's spend. The probe frame at 0 FE shows the same layout
+with an empty bar, so the bar's fill is the data slot and not a constant.
+
+Every assertion can fail: `SELFTEST=gui` expects three container slots and ends
+`FAIL: the Builder menu showed 2 container slots, expected 3` + `EXIT:1`; the unmodded
+control ends `EXIT:1` at the first give; the package leg re-runs every earlier phase
+(recipes, shape, quarry, void, protected/border, replace permission, energy, filters,
+pump/liquid, movers, shields, chamber, composer/scanner, HUD, hilight) green on the same
+game.
+
+**Coverage — the GUI family:**
+
+| family | status | proof |
+|---|---|---|
+| `GuiBuilder` container slots (card, filter) | **tested** | unit: `gui_layout_has_the_jars_two_slots_and_the_button_inside_the_screen`; in game: `ctl screen` slots 300 (card) + 301 (empty), click-slot out (`no shape card`) and back in (Box readout), screenshot read by eye |
+| `GuiBuilder` energy bar | **tested** | unit: `gui_energy_data_scales_into_the_data_slot_range`; in game: bar reads the charged buffer less the pass spend in the frame (986000 FE) and 0 FE uncharged in the probe frame |
+| `GuiBuilder` restart/level button | **tested** | unit: `gui_restart_clears_progress_done_refusal_and_cursor`, `gui_button_hit_test_names_only_the_restart_button`; in game: `click-at` press -> `Builder: scan restarted`, broken centre cell replaced, `1 placed, 26 skipped, scan complete` |
+| `GuiBuilder` mode/rotate/anchor/flag widgets | **not ported** | they name BuilderData modes this package does not carry for the Builder (gate table above); no button is drawn for a state the tick ignores |
+| `GuiShapeCard` (item screen, text fields, preview) | `blocked(no item-scoped screen hook at 11cd443)` | `hook:screen` is block-keyed; `Widget` has no choice/toggle kinds; no shape-preview equivalent (gate table) |
+| `GuiChamberDetails`, mover/shield/scanner GUIs (widget lists) | `blocked(no WidgetList kind at 11cd443)` | `Widget` variants are Button/TextField only |
+| Mod networking (`network/*` packets) | **not ported** | typed payloads exist at the pin, but every packet serves a screen in the two blocked rows; nothing to carry them for |
+| Outside container changes (menu/hopper) | **tested** | in game: the take-out/put-back click-slots above (the red run without the `sync_card` write-back failed exactly here) |
+
+### Ladder (0.2.17)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`); `BUILD_LOCAL=1` only for the scoped steps the
+remote runner cannot do — the `cargo horizon-mod` package steps, the rustfmt apply and the
+launcher game build/e2e legs (the bundle game is a local export; forwarding dropped `GAME`,
+measured `EXIT:1` on the first e2e attempt).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, five new tests first | 32 compile errors, `TEST_EXIT:101` | `../_shared/evidence/rftoolsbuilder/red-gui-compile.log` |
+| unit tests | `cargo test --offline` | `114 passed; 0 failed` | `repin-11cd443/sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings | `repin-11cd443/clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | `FMT_EXIT:0` | `repin-11cd443/fmt.log` |
+| SDK gate | `cargo horizon-mod check` | 717 API items, `Made for 11cd443.`, `CHECK_EXIT:0` | `repin-11cd443/check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 150,625 B, sha256 `a870de8bfb7b41592c252da96476aa4984aef80ad062273d5f9a9c7f1ce7e213` | `repin-11cd443/build.log`, `build2.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.17 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `repin-11cd443/file-check-fits.log` |
+| fits, the pin | `… --build 11cd4438…` | `11cd443  made for`, exit 0 | `repin-11cd443/file-check-fits.log` |
+| fits, an older build | `… --build 0b14f8a…` | exit 1 (items the package uses do not exist there — expected across a pin move) | `repin-11cd443/sdk-fits-other.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (73 entries, no packed `Cargo.lock`) | — |
+| game build | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-…` | `../_shared/evidence/rftoolsbuilder-e2e/bundle-game-build-0217.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; gui-selftest and control `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/*.log` |
+| slice gate | `check-slice.py rftoolsbuilder --strict` | exit 0 | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
 ## Next slice
 
-**Family:** the GUI and the mod's own networking (gap 7) — the only content-side
-family left after gaps 6 and 13. Gap line: *"**The GUI** and the mod's own
-networking (`client/Gui*`, `network/*`)."* It fits `deep`'s client half: a menu
-and a slot ClickEvent, with no new block, item or recipe. Gate before any code:
-confirm the pin stamps a mod-openable menu plus a screen/widget draw surface
-(`native_open_menu`, `menu_clicked`, `GuiLayer`/`DrawContext::widget_*`) and an
-offscreen `ctl screen`/`click-slot` readback; if any is absent, stop
-`blocked(<symbol>)` with grep evidence rather than inventing a GUI. The exact
-in-game assertion: open the Builder menu with `ctl chat "/rftoolsbuilder gui
-<pos>"`, assert the parsed `ctl screen` reply and the saved state after a
-`ctl click-slot`, with a `SELFTEST=gui` that shifts the expected slot count
-ending `EXIT:1` and the unmodded control ending `EXIT:1`. Alongside it, re-check
-the one `blocked(…)` piece this slice recorded — spawn protection has no query
-handle at 11cd443; if a later pin stamps a `mayInteract`-shaped read, wire it into
-`cell_protected` and re-run the protected phases before any other quarry work.
-Publishing stays the orchestrator's (`Update rftoolsbuilder 0.2.16` on the open
-PR); no registry/PR API call was made by this slice.
+**Family:** the card screen (`GuiShapeCard`) and the screens that serve it — the
+rest of gap 7. Gap line: *"**The GUI** and the mod's own networking
+(`client/Gui*`, `network/*`)"* (container half closed in slice 17). It fits
+`deep`'s client half: a held-card editor with no new block or recipe. Gate
+before any code, on the two symbols slice 17 recorded absent: an item-scoped
+screen hook (the `screen` hook is block-keyed at 11cd443) that can bind text
+fields and choicelabels to a held stack, and a held-stack write-back route
+(the jar's `PacketUpdateCardInPlayer`/`PacketUpdateCardInInventory`) — if a
+later pin stamps either, the assertion is: open the card screen for a held
+card, set a dimension text field, assert the parsed `ctl ui` widget value and
+the card component `/rftoolsbuilder status` reads back after committing, with
+a `SELFTEST=cardgui` that shifts the expected field value ending `EXIT:1`.
+Beside it, re-check the one `blocked(…)` piece slice 16 recorded — spawn
+protection has no query handle at 11cd443; if a later pin stamps a
+`mayInteract`-shaped read, wire it into `cell_protected` and re-run the
+protected phases before any other quarry work. Publishing stays the
+orchestrator's (`Update rftoolsbuilder 0.2.17` on the open PR); no
+registry/PR API call was made by this slice.

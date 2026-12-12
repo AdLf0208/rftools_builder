@@ -2788,6 +2788,80 @@ pub fn hud_line(p: &HudProgress) -> String {
     }
 }
 
+// --- the Builder GUI (slice 17, 0.2.17) ------------------------------------
+//
+// The jar's `GuiBuilder` is a container screen (the card and filter slots, an
+// energy bar and the BuilderData flags/modes as McJtyLib widgets). The pin's
+// block-menu surface (`screen`/`screen_draw`/`screen_click`/`menu_button`, the
+// route `rftoolsstorage` and `bibliocraft` prove in game) carries the
+// container half faithfully: the two container slots, the energy bar from the
+// menu's data slot and the one button this port's saved state answers —
+// `restart`, the jar's level button ("Press to restart!"), which starts the
+// pass over. The flag/mode/rotate/anchor widgets name BuilderData modes this
+// package does not carry (the chamber-copy modes live on the chamber
+// controller), so no button is drawn for them; the card screen's text fields
+// and shape preview have no item-scoped screen at the pin (see notes.md).
+
+/// The Builder screen's width in GUI pixels (vanilla's container width).
+pub const GUI_WIDTH: f32 = 176.0;
+/// The Builder screen's height in GUI pixels (vanilla's container height).
+pub const GUI_HEIGHT: f32 = 166.0;
+/// The player inventory's first row, as vanilla lays it out.
+pub const GUI_INVENTORY_Y: f32 = 84.0;
+/// The player inventory's left column, as vanilla lays it out.
+pub const GUI_INVENTORY_X: f32 = 8.0;
+/// The container's slot count: the card slot (`SLOT_TAB`) and the filter slot
+/// (`SLOT_FILTER`), the jar's two.
+pub const GUI_SLOTS: usize = 2;
+/// The menu button id the restart press answers (`screen_click` returns it,
+/// the server's `menu_button` reads it).
+pub const GUI_BUTTON_RESTART: i32 = 0;
+/// The restart button's rect `[x, y, width, height]`, level with the slots and
+/// above the player inventory.
+pub const GUI_RESTART_RECT: [f32; 4] = [8.0, 58.0, 80.0, 18.0];
+/// The energy bar's rect `[x, y, width, height]`, under the title.
+pub const GUI_ENERGY_RECT: [f32; 4] = [8.0, 18.0, 160.0, 10.0];
+
+/// Where the container's slots sit on the screen, card first then filter.
+pub fn gui_slot_positions() -> Vec<[f32; 2]> {
+    vec![[8.0, 34.0], [26.0, 34.0]]
+}
+
+/// The menu button under a press at `at`, if any: the restart button only.
+pub fn gui_button_at(at: [f32; 2]) -> Option<i32> {
+    let [x, y, w, h] = GUI_RESTART_RECT;
+    ((x..x + w).contains(&at[0]) && (y..y + h).contains(&at[1])).then_some(GUI_BUTTON_RESTART)
+}
+
+/// The energy value the menu's one data slot carries: FE in thousands, so the
+/// full 1,000,000 buffer reads 1000 and survives the data slot's 16-bit wire
+/// form. An over-full buffer clamps to the bar's top.
+pub fn gui_energy_data(energy: u32) -> i32 {
+    i32::try_from((energy.min(ENERGY_CAPACITY as u32)) / 1_000).unwrap_or(1_000)
+}
+
+/// The pass state the GUI's restart button acts on: everything a fresh pass
+/// resets, and nothing it keeps (the card, the cached cell count, the chunk
+/// ticket and the lifetime FE totals stay with the block entity).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuiState {
+    /// How far the current pass has got.
+    pub progress: Progress,
+    /// Whether the pass finished.
+    pub done: bool,
+    /// Where and why it stopped.
+    pub refusal: Option<Refusal>,
+    /// Where the walk looks next.
+    pub cursor: Option<[i32; 3]>,
+}
+
+/// The jar's `restartScan` for the GUI button: the pass starts over at the top
+/// of the low corner with empty counters, so a finished or refused Builder
+/// runs its card again.
+pub fn gui_restart(_state: GuiState) -> GuiState {
+    GuiState::default()
+}
+
 // --- the in-world hilight overlay boxes (slice 15, 0.2.15) -----------------
 //
 // The jar's `updateHilight` / advancing `BuilderRenderer` draw boxes in the
@@ -5073,5 +5147,85 @@ mod tests {
             "the ninth box starts a row below"
         );
         assert!(a.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    }
+
+    #[test]
+    fn gui_restart_clears_progress_done_refusal_and_cursor() {
+        let before = GuiState {
+            progress: Progress {
+                placed: 24,
+                skipped: 3,
+                voided: 2,
+            },
+            done: true,
+            refusal: Some(Refusal {
+                at: [1, 2, 3],
+                reason: RefusalReason::NoPower,
+            }),
+            cursor: Some([4, 5, 6]),
+        };
+        let after = gui_restart(before);
+        assert_eq!(after.progress, Progress::default());
+        assert!(!after.done, "a restarted pass is not finished");
+        assert_eq!(after.refusal, None);
+        assert_eq!(after.cursor, None, "the walk starts at the top again");
+    }
+
+    #[test]
+    fn gui_restart_on_a_fresh_builder_stays_fresh() {
+        let fresh = GuiState::default();
+        assert_eq!(gui_restart(fresh), GuiState::default());
+    }
+
+    #[test]
+    fn gui_button_hit_test_names_only_the_restart_button() {
+        let [x, y, w, h] = GUI_RESTART_RECT;
+        assert_eq!(gui_button_at([x, y]), Some(GUI_BUTTON_RESTART));
+        assert_eq!(
+            gui_button_at([x + w - 0.5, y + h - 0.5]),
+            Some(GUI_BUTTON_RESTART)
+        );
+        assert_eq!(gui_button_at([x + w, y]), None);
+        assert_eq!(gui_button_at([0.0, 0.0]), None);
+        assert_eq!(gui_button_at([x - 1.0, y + 2.0]), None);
+    }
+
+    #[test]
+    fn gui_energy_data_scales_into_the_data_slot_range() {
+        assert_eq!(gui_energy_data(0), 0);
+        assert_eq!(gui_energy_data(999), 0);
+        assert_eq!(gui_energy_data(1_000), 1);
+        assert_eq!(gui_energy_data(500_000), 500);
+        assert_eq!(gui_energy_data(ENERGY_CAPACITY as u32), 1_000);
+        assert_eq!(
+            gui_energy_data(u32::MAX),
+            1_000,
+            "an over-full buffer clamps to the bar's top"
+        );
+    }
+
+    #[test]
+    fn gui_layout_has_the_jars_two_slots_and_the_button_inside_the_screen() {
+        assert_eq!(GUI_SLOTS, 2, "the card slot and the filter slot");
+        assert_eq!(gui_slot_positions().len(), GUI_SLOTS);
+        for [x, y] in gui_slot_positions() {
+            assert!(
+                x >= 0.0 && x + 18.0 <= GUI_WIDTH && y >= 0.0 && y + 18.0 <= GUI_HEIGHT,
+                "slot {x},{y} fits the {GUI_WIDTH}x{GUI_HEIGHT} screen"
+            );
+        }
+        let [x, y, w, h] = GUI_RESTART_RECT;
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= GUI_WIDTH && y + h <= GUI_HEIGHT);
+        assert!(
+            y + h <= GUI_INVENTORY_Y,
+            "the button sits above the player inventory"
+        );
+        for [sx, sy] in gui_slot_positions() {
+            assert!(
+                sy + 18.0 <= y || sy >= y + h,
+                "no slot hides under the button"
+            );
+            let _ = sx;
+        }
     }
 }

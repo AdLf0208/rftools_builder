@@ -81,7 +81,8 @@
 # than the status readout's placed count (outside the one-cell pixel tolerance), so that
 # run MUST end in `FAIL:` too.
 # SELFTEST=protected flips the unbreakable-cell expectation to the replacement block, so
-# that run MUST end in `FAIL:` too.
+# that run MUST end in `FAIL:` too. SELFTEST=gui expects three container slots where the
+# Builder menu declares the jar's two, so that run MUST end in `FAIL:` too.
 #
 # The mod is one flat `.hmod` the launcher compiles into the game, so GAME must
 # name a game the launcher built with it. The Builder's recipe needs
@@ -1908,4 +1909,116 @@ hl_diff=$((hl_observed - hl_expect)); [ "$hl_diff" -lt 0 ] && hl_diff=$((-hl_dif
 [ "$hl_diff" -le 1 ] \
     || fail "the hilight drew $hl_observed boxes' worth; expected $hl_expect (status says $hl_placed)"
 
-echo "PASS: both carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace is refused to a level-0 LAN guest (whose /status still answers) while the owner's own replace still sets the replacement"
+say "== GUI: the Builder menu opens, its slots move the card and its restart button re-runs the pass =="
+# Gap 7's container half (`GuiBuilder`): `/rftoolsbuilder gui <pos>` opens the Builder menu
+# (the card and filter slots, the energy bar, the restart button). The parsed `ctl screen`
+# reply names the container and its two slots with the card in the first; a `click-slot`
+# takes the card out (the Builder then reads `no shape card`) and puts it back; the restart
+# button re-runs a finished pass, replacing a cell broken since. SELFTEST=gui expects three
+# container slots, so that run MUST end in FAIL.
+QX=$((o2_QX + 56)); QZ=$((o2_QZ - 56)); quarry_rig
+VX1=$((QX + 5)); VX2=$((QX + 7)); VZ1=$((QZ - 1)); VZ2=$((QZ + 1))
+VY1=$QY; VY2=$((QY + 2))
+ctl command "fill $VX1 $VY1 $VZ1 $VX2 $VY2 $VZ2 minecraft:air" >/dev/null
+for _ in $(seq 1 27); do
+    ctl container "$QX" $((QY + 1)) "$QZ" minecraft:stone 64 >/dev/null 2>&1 || true
+done
+install_filter_card none allow
+ctl wait 160 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "gui rig status: $line"
+echo "$line" | grep -q "27 cells, 27 placed, scan complete" \
+    || fail "the GUI rig did not finish its pass: $line"
+gui_expect_slots=2
+[ "$SELFTEST" = gui ] && gui_expect_slots=3
+ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
+ctl wait 8 >/dev/null
+mod gui "$QX" "$QY" "$QZ"
+ctl wait 12 >/dev/null
+gui_line=$(ctl messages 20 | jq -r '.chat[]?' | grep -m1 '^Builder GUI opened' || true)
+echo "gui open: $gui_line"
+[ -n "$gui_line" ] || fail "the gui command did not answer that it opened the Builder menu"
+menu=$(ctl screen)
+echo "gui screen json: $(jq -c '{screen, title, slots: [.slots[]? | select(.slot >= 300)]}' <<<"$menu")"
+gui_screen=$(jq -r '.screen // "unknown"' <<<"$menu")
+[ "$gui_screen" = container ] || fail "the Builder menu did not open as a container screen: $gui_screen"
+gui_slots=$(jq '[.slots[]? | select(.slot >= 300)] | length' <<<"$menu")
+[ "$gui_slots" -eq "$gui_expect_slots" ] \
+    || fail "the Builder menu showed $gui_slots container slots, expected $gui_expect_slots"
+card_slot=$(jq -r --arg i "$CARD" '[.slots[]? | select(.slot >= 300 and .item == $i) | .slot] | first // ""' <<<"$menu")
+echo "gui card slot: $card_slot"
+[ -n "$card_slot" ] || fail "the card is not in the Builder menu's slots: $menu"
+gui_shot=$EVIDENCE/e2e-gui-menu.png
+ctl screenshot "$gui_shot" >/dev/null 2>&1 || fail "cannot capture the Builder menu frame"
+echo "gui menu screenshot: $gui_shot"
+# The restart button: break the volume's centre cell, press Restart (the button's centre
+# from `ctl ui`'s gui size, the panel origin being ((w-176)/2, (h-166)/2) for this screen),
+# and the finished pass runs again — the broken cell is replaced, the rest count skipped.
+GX=$((QX + 6)); GY=$QY; GZ=$QZ
+ctl setblock "$GX" "$GY" "$GZ" minecraft:air >/dev/null
+ctl wait 6 >/dev/null
+[ "$(block_name "$GX" "$GY" "$GZ")" = minecraft:air ] \
+    || fail "could not break the GUI rig's centre cell before the restart press"
+gui_ui=$(ctl ui)
+gui_w=$(jq -r '.gui_size[0] | floor' <<<"$gui_ui")
+gui_h=$(jq -r '.gui_size[1] | floor' <<<"$gui_ui")
+gui_bx=$(( (gui_w - 176) / 2 + 48 ))
+gui_by=$(( (gui_h - 166) / 2 + 67 ))
+echo "gui restart press at $gui_bx,$gui_by (gui size ${gui_w}x${gui_h})"
+ctl click-at "$gui_bx" "$gui_by" >/dev/null || fail "the restart press did not send"
+ctl wait 12 >/dev/null
+restart_bar=$(action_bar)
+echo "gui restart action bar: $restart_bar"
+case "$restart_bar" in
+    *"scan restarted"*) ;;
+    *) fail "the restart button did not answer: $restart_bar" ;;
+esac
+ctl close >/dev/null 2>&1 || true
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "gui after restart status: $line"
+echo "$line" | grep -q "27 cells, 1 placed, 26 skipped, scan complete" \
+    || fail "the restart button did not re-run the finished pass: $line"
+[ "$(block_name "$GX" "$GY" "$GZ")" = minecraft:stone ] \
+    || fail "the restart press did not replace the broken centre cell: $(block_name "$GX" "$GY" "$GZ")"
+# Click-slot out: taking the card from the menu's slot into the inventory clears the Builder.
+ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
+ctl wait 8 >/dev/null
+mod gui "$QX" "$QY" "$QZ"
+ctl wait 12 >/dev/null
+menu=$(ctl screen)
+card_slot=$(jq -r --arg i "$CARD" '[.slots[]? | select(.slot >= 300 and .item == $i) | .slot] | first // ""' <<<"$menu")
+[ -n "$card_slot" ] || fail "the reopened Builder menu does not hold the card: $menu"
+free_slot=$(jq -r '[.slots[]? | select(.slot >= 9 and .slot < 36) | select(.item == null) | .slot] | first // ""' <<<"$menu")
+[ -n "$free_slot" ] || fail "no free inventory slot to take the card out to: $menu"
+echo "gui take-out: card slot $card_slot -> inventory slot $free_slot"
+ctl click-slot "$card_slot" >/dev/null || fail "cannot pick the card up out of the Builder menu"
+ctl wait 8 >/dev/null
+ctl click-slot "$free_slot" >/dev/null || fail "cannot stow the card in the inventory"
+ctl wait 8 >/dev/null
+ctl close >/dev/null 2>&1 || true
+ctl wait 20 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "gui after take-out status: $line"
+echo "$line" | grep -q "no shape card" \
+    || fail "taking the card out through the menu did not clear the Builder: $line"
+# Click-slot back in: the same card from the inventory into the menu's slot installs it again.
+mod gui "$QX" "$QY" "$QZ"
+ctl wait 12 >/dev/null
+menu=$(ctl screen)
+src_slot=$(jq -r --arg i "$CARD" '[.slots[]? | select(.slot < 36 and .item == $i) | .slot] | first // ""' <<<"$menu")
+dst_slot=$(jq -r '[.slots[]? | select(.slot >= 300)] | .[0].slot // ""' <<<"$menu")
+[ -n "$src_slot" ] && [ -n "$dst_slot" ] || fail "the card is not in the inventory to put back: $menu"
+echo "gui put-back: inventory slot $src_slot -> menu slot $dst_slot"
+ctl click-slot "$src_slot" >/dev/null || fail "cannot pick the card up out of the inventory"
+ctl wait 8 >/dev/null
+ctl click-slot "$dst_slot" >/dev/null || fail "cannot put the card into the Builder menu"
+ctl wait 8 >/dev/null
+ctl close >/dev/null 2>&1 || true
+ctl wait 20 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "gui after put-back status: $line"
+echo "$line" | grep -q "Box (Solid) 3x3x3 offset 6 0 0" \
+    || fail "putting the card back through the menu did not install it: $line"
+
+echo "PASS: both carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace is refused to a level-0 LAN guest (whose /status still answers) while the owner's own replace still sets the replacement, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again)"

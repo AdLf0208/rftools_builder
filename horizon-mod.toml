@@ -1,6 +1,6 @@
 id = "rftoolsbuilder"
 name = "RFTools Builder"
-version = "0.2.16"
+version = "0.2.17"
 description = """RFTools Builder for Horizon: the Builder block and its shape cards. A card carries a
 shape (box, sphere, cylinder, capped cylinder, prism, cone, top and bottom dome, torus, heart) or
 one of the quarry card types (normal, silk touch, fortune, and their clearing variants) or the void
@@ -33,7 +33,10 @@ leaves the source intact, Move clears it and carries the entities in the volume,
 the two ends; /rftoolsbuilder chamber, chambercharge and chamberstatus drive it. A progress HUD draws
 a segment per cell over the hotbar while a Builder is targeted, and cyan in-world hilight boxes (one
 per acted cell) are submitted as world geometry above it; both read the same saved pass progress the
-status readout prints. The jar's GUI node selection, rotation, fake-player placement and the
+status readout prints. The Builder GUI opens with /rftoolsbuilder gui <pos>: the card and filter
+slots, the energy bar and the restart button that starts the pass over; the jar's other GUI mode
+widgets name BuilderData modes this package does not carry, and the card screen's text fields and
+shape preview are not carried. The jar's GUI node selection, rotation, fake-player placement and the
 Back/Collect modes are not carried."""
 authors = ["McJty"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,

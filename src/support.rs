@@ -18,28 +18,31 @@ use mod_api::{
     BlockUpdateFlags, Capability, ClientHost, Command, CommandArgumentValue, CommandSource,
     Component, Compound, CrosshairTarget, ENERGY, Flow, GuiLayer, GuiLayerDrawEvent,
     GuiLayerPlacement, Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEMS, Identifier,
-    InteractionResult, ItemPart, ItemResource, ItemStack, LevelRef, LevelSide, ModContainer,
-    ModEnergyBuffer, ModFluidTanks, PlayerRef, RegisterCommandsEvent, RegisterGuiLayersEvent,
-    Registrar, RegistrationContext, RenderLevelStage, RenderLevelStageEvent, ResourceHandler,
-    RightClickBlockEvent, RunModCommandEvent, ServerHost, SoundSource, Tag, Text, TicketController,
-    TicketOwner, UseOnEvent, WorldDepth, WorldLine,
+    InteractionResult, ItemPart, ItemResource, ItemStack, LevelRef, LevelSide, MenuButtonEvent,
+    ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerContainerOpenEvent, PlayerRef,
+    RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
+    RenderLevelStage, RenderLevelStageEvent, ResourceHandler, RightClickBlockEvent,
+    RunModCommandEvent, Screen, ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost,
+    SoundSource, Tag, Text, TicketController, TicketOwner, UseOnEvent, WorldDepth, WorldLine,
 };
 
 use crate::runtime::{
     self, BLOCKS_PER_TICK, BUILDER_CELLS, Card, CardKind, CellCharge, CellFacts, ChamberMode,
     ChamberStatus, DONT_REMOVE_ME, ENERGY_CAPACITY, ENERGY_MAX_INSERT, EnergyStatus,
     FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode, FluidFacts, FluidStatus, FluidStep,
-    FluidWait, INFUSION_FACTOR, LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK, MOV_SLOT_COUNT,
-    MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE, MOV_SLOT_FLAGS, MOV_SLOT_TOTAL,
-    MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE, MOVER_HAS_CARD, MOVER_MOVING, MoverStatus,
-    Progress, QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal,
-    RefusalReason, SHIELD_MAX_RF, SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape,
-    ShieldMode, Status, SupportStatus, Voiding, adjusted_cost, arrival_flags, arrived, cell_cost,
-    chamber_cost, chamber_line, chamber_plan, controller_line, energy_line, filter_match,
-    filter_skip_cost, fluid_cost, fluid_line, fluid_step, grab_volume, mover_available, mover_line,
-    moving_position, power_per_move, replace_permitted, shield_line, shield_powered,
-    shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume, source_to_dest,
-    step_delta, tank_after, total_ticks,
+    FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT, GUI_INVENTORY_X, GUI_INVENTORY_Y,
+    GUI_RESTART_RECT, GUI_WIDTH, GuiState, INFUSION_FACTOR, LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK,
+    MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE, MOV_SLOT_FLAGS,
+    MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE, MOVER_HAS_CARD,
+    MOVER_MOVING, MoverStatus, Progress, QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep,
+    REPLACE_DENIED, Refusal, RefusalReason, SHIELD_MAX_RF, SHIELD_MAX_SIZE,
+    SHIELD_RECEIVE_PER_TICK, Scan, Shape, ShieldMode, Status, SupportStatus, Voiding,
+    adjusted_cost, arrival_flags, arrived, cell_cost, chamber_cost, chamber_line, chamber_plan,
+    controller_line, energy_line, filter_match, filter_skip_cost, fluid_cost, fluid_line,
+    fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart, gui_slot_positions,
+    mover_available, mover_line, moving_position, power_per_move, replace_permitted, shield_line,
+    shield_powered, shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume,
+    source_to_dest, step_delta, tank_after, total_ticks,
 };
 
 /// The compound key type, taken from `Tag::String`'s own payload: the API does not re-export the
@@ -58,6 +61,9 @@ macro_rules! key {
 const BLOCK: &str = runtime::BUILDER;
 /// The block-entity type this mod declares for that block.
 const BE_TYPE: &str = "rftoolsbuilder:builder_block_entity";
+/// The Builder's menu type (`GuiBuilder`'s container): the block's use and
+/// `/rftoolsbuilder gui` open it against the block entity.
+const MENU: &str = "rftoolsbuilder:builder";
 /// The one shape card this slice carries.
 const CARD_ITEM: &str = runtime::SHAPE_CARD;
 /// The item component that carries a card's shape (`component_types`).
@@ -340,7 +346,11 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
         faces: std::array::from_fn(|_| slots.clone()),
         inputs: slots.clone(),
         outputs: slots,
-        menu: None,
+        // The Builder's menu (`GuiBuilder`): the hand interactions above stay
+        // the quick path (the right-click hook cancels them first); the menu
+        // itself is asked for with `/rftoolsbuilder gui <pos>`, as
+        // `rftoolsstorage` and `bibliocraft` ask for theirs.
+        menu: Some(MENU.to_owned()),
         ..ModContainer::default()
     };
     registrar.block_container(&block, container);
@@ -531,6 +541,160 @@ impl BlockEntityPart for Builder {
     /// One server tick: walk the card's shape and place what fits.
     fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         tick(host, event);
+    }
+
+    /// The Builder menu's layout (`GuiBuilder`): the card and filter slots over
+    /// the player inventory, as [`gui_screen`] lays them out.
+    fn screen(&self, _host: &dyn Host, _event: &mut ScreenEvent<'_>) -> Option<Screen> {
+        Some(gui_screen())
+    }
+
+    /// The menu's title, energy bar and restart button, painted from the
+    /// menu's data slot.
+    fn screen_draw(&self, _host: &dyn ClientHost, event: &mut ScreenDrawEvent<'_>) {
+        draw_gui(event);
+    }
+
+    /// A press on the restart button names the menu button the game sends to
+    /// the server; a press anywhere else is none of ours.
+    fn screen_click(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut ScreenClickEvent<'_>,
+    ) -> Option<i32> {
+        // A button takes the left button only (`AbstractWidget.isValidClickButton`).
+        (!event.right).then(|| gui_button_at(event.at)).flatten()
+    }
+
+    /// The restart press, on the server (`clickMenuButton`).
+    fn menu_button(&self, host: &mut dyn ServerHost, event: &mut MenuButtonEvent<'_>) {
+        press_gui_restart(host, event);
+    }
+}
+
+/// The Builder menu's one data slot: the saved FE buffer, in thousands
+/// ([`gui_energy_data`]).
+fn gui_energy_at(nbt: &Compound) -> i32 {
+    match nbt.get(&key!(K_ENERGY)) {
+        Some(Tag::Int(value)) => gui_energy_data(u32::try_from(*value).unwrap_or(0)),
+        _ => 0,
+    }
+}
+
+/// The Builder menu's layout: the card and filter slots over the player
+/// inventory.
+fn gui_screen() -> Screen {
+    Screen {
+        width: GUI_WIDTH,
+        height: GUI_HEIGHT,
+        slots: gui_slot_positions().into_iter().map(Some).collect(),
+        inventory_y: GUI_INVENTORY_Y,
+        inventory_x: GUI_INVENTORY_X,
+        own_labels: true,
+        own_background: false,
+        ..Screen::default()
+    }
+}
+
+/// Draws the title, the energy bar and the restart button. The bar is the
+/// menu's data slot, refreshed when the menu opens and on a button press.
+fn draw_gui(event: &mut ScreenDrawEvent<'_>) {
+    let energy = event.data.first().copied().unwrap_or(0).clamp(0, 1_000);
+    let [ox, oy] = event.origin;
+    let draw = &mut *event.draw;
+    draw.text("Builder", [ox + 8.0, oy + 6.0], 0xff40_4040, false);
+    let [x, y, w, h] = GUI_ENERGY_RECT;
+    draw.fill([ox + x, oy + y, w, h], 0xff60_6060);
+    let filled = w * (energy as f32 / 1_000.0);
+    if filled > 0.0 {
+        draw.fill([ox + x, oy + y, filled, h], 0xff00_a000);
+    }
+    draw.text(
+        &format!("{} FE", energy * 1_000),
+        [ox + x + 4.0, oy + y + 1.0],
+        0xffff_ffff,
+        false,
+    );
+    let [bx, by, bw, bh] = GUI_RESTART_RECT;
+    draw.fill([ox + bx, oy + by, bw, bh], 0xff9a_9a9a);
+    let label = "Restart";
+    let text_width = draw.text_width(label);
+    draw.text(
+        label,
+        [
+            ox + bx + (bw - text_width) / 2.0,
+            oy + by + (bh - 8.0) / 2.0,
+        ],
+        0xff20_2020,
+        false,
+    );
+}
+
+/// The restart press: the pass starts over (the jar's `restartScan` from the
+/// GUI's level button), the counters the status readout prints go back to
+/// zero and the bar above them is refreshed.
+fn press_gui_restart(host: &mut dyn ServerHost, event: &mut MenuButtonEvent<'_>) {
+    if event.context.id != GUI_BUTTON_RESTART {
+        return;
+    }
+    let fields = &mut *event.entity;
+    let mut state = State::read(&fields.nbt);
+    let restarted = gui_restart(GuiState {
+        progress: state.progress,
+        done: state.done,
+        refusal: state.refusal,
+        cursor: state.cursor,
+    });
+    state.progress = restarted.progress;
+    state.done = restarted.done;
+    state.refusal = restarted.refusal;
+    state.cursor = restarted.cursor;
+    state.write(&mut fields.nbt);
+    fields.data = vec![gui_energy_at(&fields.nbt)];
+    action_bar(host, event.context.player, "Builder: scan restarted");
+}
+
+/// A player opened the Builder menu: it gets the buffer's current FE, because
+/// the data slots are not saved and a reopened menu would otherwise show the
+/// state of the last press.
+pub(crate) fn on_player_container_open(
+    host: &mut dyn ServerHost,
+    event: &mut PlayerContainerOpenEvent<'_>,
+) {
+    if event.menu != MENU {
+        return;
+    }
+    let Some(pos) = event.pos else {
+        return;
+    };
+    let Some(entity) = entity_at(&*host, pos) else {
+        return;
+    };
+    let data = entity.data(&*host).unwrap_or_default();
+    let _ = entity.set_data_slots(host, vec![gui_energy_at(&data)]);
+}
+
+/// `/rftoolsbuilder gui <pos>`: open the Builder menu at `pos` for the calling
+/// player (`Player.openMenu` against its block entity, as a block's
+/// `getMenuProvider` would). The console has no screen to open.
+fn write_gui(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let CommandSource::Player { player, .. } = &event.source else {
+        return "only a player can open the Builder GUI".to_owned();
+    };
+    let player = *player;
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return "usage: /rftoolsbuilder gui <x> <y> <z>".to_owned();
+    };
+    let pos = *pos;
+    if !is_builder(host, pos) {
+        return "not a builder".to_owned();
+    }
+    let Some(entity) = entity_at(host, pos) else {
+        return "not a builder".to_owned();
+    };
+    match player.open_menu(host, entity) {
+        Ok(true) => format!("Builder GUI opened at {} {} {}", pos[0], pos[1], pos[2]),
+        _ => "the Builder GUI could not be opened".to_owned(),
     }
 }
 
@@ -1296,8 +1460,15 @@ fn sync_card(
     let mut saved = saved_card(&event.entity.nbt);
     let mut changed = false;
     // An outside change: the container holds a card other than the one mirrored last tick.
+    // It wins, and it is written back: without the write the saved card above
+    // re-mirrors into the slot next tick and undoes the change (measured with
+    // the GUI's click-slot take-out, slice 17).
     if held.as_ref().map(|(item, _)| item) != shown.as_ref() {
         saved = held.clone();
+        write_saved_card(
+            &mut event.entity.nbt,
+            saved.as_ref().map(|(item, data)| (item.as_str(), data)),
+        );
         changed = true;
     }
     let want = saved.as_ref().and_then(|card| card_stack(&*host, card));
@@ -2885,6 +3056,11 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsbuilder charge <pos:block_pos> <amount:integer>",
     ));
+    // The Builder menu (`GuiBuilder`): opening it is the player's own surface,
+    // so only a player source can run it (`write_gui` refuses the console).
+    event
+        .commands
+        .push(Command::new("rftoolsbuilder gui <pos:block_pos>"));
     event.commands.push(Command::new(
         "rftoolsbuilder shape <shape:word> <dx:integer> <dy:integer> <dz:integer>",
     ));
@@ -3042,6 +3218,11 @@ pub(crate) fn on_run_mod_command(
                 return Flow::Cancel;
             };
             let line = charge_block(host, *pos, *amount);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "gui" => {
+            let line = write_gui(host, event);
             feedback(host, &line);
             Flow::Cancel
         }
