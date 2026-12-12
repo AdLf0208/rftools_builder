@@ -117,6 +117,9 @@ const K_FILTER_MODE: &str = "filterMode";
 const K_CHILDREN: &str = "children";
 /// The operation a composition child applies (`ShapeOperation`).
 const K_OP: &str = "op";
+/// A composition child's ghost material (`ShapeCardData.ghostBlock`, the
+/// jar's codec field name): the block id its planes wear.
+const K_GHOST: &str = "ghostBlock";
 /// A scan card's saved volume (`ShapeHandler`/`ProjectorOperation`, 0.2.13).
 const K_VOLUME: &str = "volume";
 
@@ -356,6 +359,11 @@ const SCAN_OUT: &str = "scanOut";
 /// Composer slot prefixes: the output card and tabs 1..=9 (`compTab1` .. `compTab9`).
 const COMP_OUT: &str = "compOut";
 const COMP_TAB: &str = "compTab";
+/// The composer's ghost slots 10..=18 (`compGhost1` .. `compGhost9` in the
+/// saved compound, each the block id the slot's material item names — the
+/// jar's `SLOT_GHOSTS` stacks, carried as ids because the slot is authored
+/// by command, as the tab loads are).
+const COMP_GHOST: &str = "compGhost";
 /// The composer's per-tab modifiers (`ComposerTileEntity.ops`: `mod_op`,
 /// `mod_rot`, `mod_flipy` under each tab index).
 const K_COMP_OPS: &str = "compOps";
@@ -602,7 +610,7 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar.block_container(&scanner_block, scanner_container);
 
     // The composer declares the jar's 19 slots: OUT 0, tabs 1..=9, ghosts
-    // 10..=18 (the ghost slots stay empty; recorded deviation).
+    // 10..=18 (the ghost slots hold the block item each names, slice 20).
     let composer_block = registrar.block_key(COMPOSER_BLOCK);
     let _ = COMPOSER_KEY.set(composer_block);
     let composer_kind = registrar
@@ -1212,6 +1220,7 @@ fn children_of(data: &Compound) -> Vec<runtime::CompositionChild> {
                     operation: string(child, K_OP)
                         .and_then(|op| runtime::ShapeOperation::parse(&op))
                         .unwrap_or_default(),
+                    ghost: string(child, K_GHOST).filter(|ghost| !ghost.is_empty()),
                 })
             })
             .collect(),
@@ -1230,6 +1239,9 @@ fn put_children(data: &mut Compound, children: &[runtime::CompositionChild]) {
             let mut fields = Compound::new();
             put_card(&mut fields, child.card);
             fields.insert(key!(K_OP), Tag::String(child.operation.id().into()));
+            if let Some(ghost) = child.ghost.as_ref().filter(|ghost| !ghost.is_empty()) {
+                fields.insert(key!(K_GHOST), Tag::String(ghost.as_str().into()));
+            }
             Tag::Compound(fields)
         })
         .collect();
@@ -3401,6 +3413,14 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsbuilder composerop <pos:block_pos> <slot:integer> <op:word> <rot:word> <flip:word>",
     ));
+    // The ghost slots (`SLOT_GHOSTS`): a block resource names the material,
+    // as `replace` does (`word` rejects `:`); `none` clears the slot.
+    event.commands.push(Command::new(
+        "rftoolsbuilder composerghost <pos:block_pos> <slot:integer> <block:resource:minecraft:block>",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsbuilder composerghost <pos:block_pos> <slot:integer> none",
+    ));
     event.commands.push(Command::new(
         "rftoolsbuilder composerstatus <pos:block_pos>",
     ));
@@ -3669,6 +3689,11 @@ pub(crate) fn on_run_mod_command(
                 return Flow::Cancel;
             };
             let line = composer_status(host, *pos);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "composerghost" => {
+            let line = composer_ghost(host, event);
             feedback(host, &line);
             Flow::Cancel
         }
@@ -4464,6 +4489,7 @@ fn write_compose(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> S
         data.children.push(runtime::CompositionChild {
             card: child_card,
             operation,
+            ghost: None,
         });
         data.card = Card {
             shape: Shape::Composition,
@@ -5480,7 +5506,8 @@ fn put_comp_mods(nbt: &mut Compound, mods: &[CompMod]) {
     nbt.insert(key!(K_COMP_OPS), Tag::Compound(ops));
 }
 
-/// The composer inputs its tabs hold, in slot order.
+/// The composer inputs its tabs hold, in slot order, each with its ghost
+/// slot's material (`SLOT_GHOSTS`).
 fn composer_inputs(nbt: &Compound) -> Vec<Option<ComposerInput>> {
     let mods = comp_mods(nbt);
     (1..=COMPOSER_TABS)
@@ -5489,9 +5516,20 @@ fn composer_inputs(nbt: &Compound) -> Vec<Option<ComposerInput>> {
                 card: data.card,
                 operation: mods[tab - 1].operation,
                 modifier: mods[tab - 1].modifier,
+                ghost: string(nbt, &format!("{COMP_GHOST}{tab}"))
+                    .filter(|ghost| !ghost.is_empty() && ghost != "minecraft:air"),
             })
         })
         .collect()
+}
+
+/// The item stack a composer ghost slot mirrors into the container: the
+/// block item its saved id names, or `None` for an empty/air slot.
+fn ghost_stack(host: &dyn Host, nbt: &Compound, tab: usize) -> Option<ItemStack> {
+    let id = string(nbt, &format!("{COMP_GHOST}{tab}"))
+        .filter(|id| !id.is_empty() && id != "minecraft:air")?;
+    let identifier = Identifier::parse_namespaced(&id)?;
+    host.item_key(&identifier).map(ItemStack::of)
 }
 
 /// One composer tick (`ComposerTileEntity.tickServer`): when the output card
@@ -5509,7 +5547,8 @@ fn composer_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>
             changed = true;
         }
     }
-    // Mirror OUT + tabs into the container (ghost slots stay empty).
+    // Mirror OUT + tabs into the container, and each ghost slot (10..=18) as
+    // the block item its saved id names.
     let mut want: Vec<Option<ItemStack>> = Vec::with_capacity(19);
     want.push(
         named_slot(&event.entity.nbt, COMP_OUT)
@@ -5522,6 +5561,9 @@ fn composer_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>
                 .as_ref()
                 .and_then(|slot| card_stack(&*host, slot)),
         );
+    }
+    for tab in 1..=COMPOSER_TABS {
+        want.push(ghost_stack(&*host, &event.entity.nbt, tab));
     }
     want.resize(19, None);
     if event.entity.items != want {
@@ -5727,6 +5769,54 @@ fn composer_op(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Str
     )
 }
 
+/// `/rftoolsbuilder composerghost <pos> <slot> <block|none>`: stamp one tab's
+/// ghost slot (`ComposerTileEntity.SLOT_GHOSTS`), the material the composer
+/// copies onto that child's `ghostBlock` (`ShapeCardItem.setGhostMaterial`:
+/// an empty slot or an air item clears it). The slot is saved as the block id
+/// it names; the tick mirrors it into container slot 10+slot-1 as that
+/// block's item and rewrites the output card's children when it changes.
+fn composer_ghost(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let usage =
+        "usage: /rftoolsbuilder composerghost <x> <y> <z> <slot 1-9> <block|none>".to_owned();
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return usage;
+    };
+    let Some(CommandArgumentValue::Integer(slot)) = event.command.argument("slot") else {
+        return usage;
+    };
+    if !(1..=COMPOSER_TABS as i32).contains(slot) {
+        return usage;
+    }
+    let pos = *pos;
+    if !is_composer(host, pos) {
+        return "not a composer".to_owned();
+    }
+    let slot = *slot as usize;
+    let ghost = match event.command.argument("block") {
+        None => None,
+        Some(CommandArgumentValue::Id(id)) => {
+            let id = id.to_string();
+            // `setGhostMaterial` clears on an air block item.
+            (!id.is_empty() && id != "minecraft:air").then_some(id)
+        }
+        Some(_) => return usage,
+    };
+    let key = format!("{COMP_GHOST}{slot}");
+    if !edit_saved(host, pos, |nbt| {
+        if let Some(ghost) = &ghost {
+            nbt.insert(key!(key.as_str()), Tag::String(ghost.as_str().into()));
+        } else {
+            nbt.remove(&key!(key.as_str()));
+        }
+    }) {
+        return "the ghost material could not be saved".to_owned();
+    }
+    match &ghost {
+        Some(ghost) => format!("Composer tab {slot} ghost: {ghost}"),
+        None => format!("Composer tab {slot} ghost cleared"),
+    }
+}
+
 /// `/rftoolsbuilder composerstatus <pos>`.
 fn composer_status(host: &dyn Host, pos: [i32; 3]) -> String {
     if !is_composer(host, pos) {
@@ -5849,8 +5939,10 @@ const PROJECTOR_PLANE_SPRITE: &str = "rftoolsbuilder:block/projector_plane";
 /// jar's `renderBlockModels` mode); a plain or composition card draws its
 /// plane cells (`runtime::projector_plane_cells`) as tinted cubes — the
 /// jar's coloured planes, whose colour for a palette value of 0 is
-/// `COL_DEFAULT` ([`runtime::PROJECTOR_DEFAULT_TINT`]). Scanline, grayscale,
-/// sound, auto-rotate and per-child ghost materials are not carried.
+/// `COL_DEFAULT` ([`runtime::PROJECTOR_DEFAULT_TINT`]); a composition cell
+/// whose winning child carries a ghost block draws that block's model
+/// instead (slice 20). Scanline, grayscale, sound and auto-rotate are not
+/// carried.
 fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     if !matches!(
         event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
@@ -5899,18 +5991,21 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
         );
         for cell in cells {
             if let Some(block) = &cell.block {
-                let Some(key) = host.block_key(block) else {
+                // A ghost (or scan) block this world no longer knows falls
+                // back to the default tint below: the jar's
+                // `Tools.getBlock(...) == null` leaves the child's state null,
+                // which the server allocates palette value 0.
+                if let Some(key) = host.block_key(block) {
+                    event.draw.push();
+                    event.draw.translate([
+                        cell.relative[0] as f32,
+                        cell.relative[1] as f32,
+                        cell.relative[2] as f32,
+                    ]);
+                    let _ = event.draw.block(key, &[]);
+                    event.draw.pop();
                     continue;
-                };
-                event.draw.push();
-                event.draw.translate([
-                    cell.relative[0] as f32,
-                    cell.relative[1] as f32,
-                    cell.relative[2] as f32,
-                ]);
-                let _ = event.draw.block(key, &[]);
-                event.draw.pop();
-                continue;
+                }
             }
             // `draw.cube` takes texels (16 to a block, as a model element's
             // box does — measured: block-unit coordinates drew a 3-texel speck),

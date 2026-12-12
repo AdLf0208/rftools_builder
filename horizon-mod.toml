@@ -1,6 +1,6 @@
 id = "rftoolsbuilder"
 name = "RFTools Builder"
-version = "0.2.19"
+version = "0.2.20"
 description = """RFTools Builder for Horizon: the Builder block and its shape cards. A card carries a
 shape (box, sphere, cylinder, capped cylinder, prism, cone, top and bottom dome, torus, heart) or
 one of the quarry card types (normal, silk touch, fortune, and their clearing variants) or the void
@@ -39,8 +39,9 @@ widgets name BuilderData modes this package does not carry, and the card screen'
 shape preview are not carried. The jar's GUI node selection, rotation, fake-player placement and the
 Back/Collect modes are not carried. The scanner module blocks are carried: the Scanner walks the box
 its input card names and stamps a scan card into its output slot, the Composer writes the union,
-subtract or intersect of its nine tab cards (each with its operation, rotation and flip) onto its
-output card, and the Projector holds a shape card and projects a scan card's cells as block models
+subtract or intersect of its nine tab cards (each with its operation, rotation, flip and the ghost
+material its ghost slot stamps onto it, so a ghosted child's projector planes wear that block)
+onto its output card, and the Projector holds a shape card and projects a scan card's cells as block models
 and a plain or composition card's formula cells as tinted planes (the jar's COL_DEFAULT purple-grey
 for a cell with no material of its own) above itself, stepping its offset, scale and angle toward
 their destinations one unit a tick; a

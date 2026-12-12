@@ -91,7 +91,9 @@
 # Builder menu declares the jar's two, so that run MUST end in `FAIL:` too. SELFTEST=composer
 # expects 46 composed cells where the composer block writes the 45-cell union, so that run
 # MUST end in `FAIL:` too. SELFTEST=projector-formula expects 28 cells where the plain
-# formula card projects 27, so that run MUST end in `FAIL:` too.
+# formula card projects 27, so that run MUST end in `FAIL:` too. SELFTEST=ghost expects
+# the composer's ghost stamp to name dirt where it stamps stone, so that run MUST end
+# in `FAIL:` too.
 #
 # The mod is one flat `.hmod` the launcher compiles into the game, so GAME must
 # name a game the launcher built with it. The Builder's recipe needs
@@ -2270,5 +2272,91 @@ echo "projector formula screenshot: $formula_shot"
 sline=$(manswer projector "$PRX" "$PRY" "$PRZ" unload)
 echo "projector formula unload: $sline"
 echo "$sline" | grep -q "Projector card taken" || fail "the projector did not give the formula card back: $sline"
+# Ghost materials (slice 20, deviation 3 update): tab 2's ghost slot stamps
+# stone onto its child (`setGhostMaterial`); the same composed card then
+# projects 45 cells — the ghost child's cells as stone against the plain
+# child's COL_DEFAULT planes — and still builds its 45 cells in a charged
+# Builder (the ghost material colours planes only; placement is unchanged).
+# The slice-18 tabs are still loaded; a fresh output card takes the stamp.
+# SELFTEST=ghost expects the stamp to name dirt and fails at the reply.
+ghost_expect=minecraft:stone
+[ "$SELFTEST" = ghost ] && ghost_expect=minecraft:dirt
+sline=$(manswer composerghost "$CPX" "$CPY" "$CPZ" 2 minecraft:stone)
+echo "composer ghost: $sline"
+echo "$sline" | grep -q "Composer tab 2 ghost: $ghost_expect" \
+    || fail "the ghost slot did not stamp $ghost_expect onto tab 2: $sline"
+ctl give "$CARD" 1 >/dev/null || fail "cannot give the ghost output card"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the ghost output card"
+ctl wait 6 >/dev/null
+sline=$(answer shape box 3 3 3)
+echo "$sline" | grep -q "Card set to Box (Solid) 3x3x3" || fail "the ghost output card was not written: $sline"
+sline=$(answer offset 6 2 0)
+echo "$sline" | grep -q "Card offset set to 6 2 0" || fail "the ghost output offset: $sline"
+sline=$(manswer composer "$CPX" "$CPY" "$CPZ" out)
+echo "composer ghost out: $sline"
+echo "$sline" | grep -q "Composer output card loaded" || fail "the ghost output slot: $sline"
+ctl wait 40 >/dev/null
+sline=$(manswer composerstatus "$CPX" "$CPY" "$CPZ")
+echo "composer ghost status: $sline"
+echo "$sline" | grep -q "2 children, 45 cells" \
+    || fail "the ghosted composer did not compose 45 cells: $sline"
+sline=$(manswer composer "$CPX" "$CPY" "$CPZ" take)
+echo "composer ghost take: $sline"
+echo "$sline" | grep -q "Composer output card taken: 2 children" || fail "the ghosted composed card: $sline"
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" load)
+echo "projector ghost load: $sline"
+echo "$sline" | grep -q "Projector card loaded: 45 cells" || fail "the projector did not load the ghosted card: $sline"
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" on)
+echo "$sline" | grep -q "Projector on" || fail "the projector did not switch on for the ghosted card: $sline"
+ctl wait 12 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector ghost status: $sline"
+echo "$sline" | grep -q "projecting 45 cells, offset 4, scale 146, angle 0" \
+    || fail "the projector did not project the ghosted card's 45 cells: $sline"
+ctl command "time set day" >/dev/null 2>&1 || true
+# Face-on from the south, aimed at the union's centre (x+1, one block above
+# the projector): the plain child's purple planes on the west (left), the
+# ghost child's stone cells on the east (right). The camera spot is the
+# formula leg's, which stands on the rig platform. (Measured defects, kept
+# in the evidence dir: the formula leg's exact framing cropped this wider
+# volume to one purple plane face; spots 14 blocks south and south-east are
+# off the platform inside the surrounding hills.)
+ctl tp "$((PRX + 1)).5" "$((PRY + 3))" "$((PRZ + 9)).5" >/dev/null
+ctl wait 12 >/dev/null
+ctl look-at block "$((PRX + 1))" "$((PRY + 3))" "$PRZ" south >/dev/null 2>&1 || true
+ctl wait 20 >/dev/null
+ghost_shot=$EVIDENCE/e2e-projector-ghost.png
+ctl screenshot "$ghost_shot" >/dev/null 2>&1 || fail "cannot capture the projector ghost frame"
+echo "projector ghost screenshot: $ghost_shot"
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" unload)
+echo "projector ghost unload: $sline"
+echo "$sline" | grep -q "Projector card taken" || fail "the projector did not give the ghosted card back: $sline"
+# The same card in a charged Builder: the ghost material changes no placement.
+QX=$((PX18 + 14)); QY=101; QZ=$((PZ18 + 14)); qface=south
+ctl command "fill $((QX - 6)) 99 $((QZ - 6)) $((QX + 9)) 106 $((QZ + 6)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((QX - 6)) 100 $((QZ - 6)) $((QX + 9)) 100 $((QZ + 6)) minecraft:stone" >/dev/null
+ctl setblock "$QX" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$QX" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
+ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
+ctl setblock "$QX" "$QY" "$QZ" "$BUILDER" >/dev/null || fail "cannot set the ghost replay Builder"
+ctl setblock "$QX" $((QY + 1)) "$QZ" minecraft:chest >/dev/null
+for _ in $(seq 1 27); do ctl container "$QX" $((QY + 1)) "$QZ" minecraft:stone 64 >/dev/null 2>&1 || true; done
+ctl wait 8 >/dev/null
+echo "ghost replay Builder charge: $(manswer charge "$QX" "$QY" "$QZ" 1000000)"
+ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
+ctl wait 8 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the ghosted card"
+ctl wait 6 >/dev/null
+install_held_card "Composition"
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "ghost replay status: $line"
+echo "$line" | grep -q "Composition, 45 cells, 45 placed, scan complete" \
+    || fail "the ghosted card did not build its 45-cell union: $line"
+stone_left=$(chest_count "$QX" $((QY + 1)) "$QZ" minecraft:stone)
+echo "ghost replay chest stone: $stone_left (expected 1683)"
+[ "$stone_left" = 1683 ] || fail "the ghost replay chest holds $stone_left stone, expected 1683 (1728 - 45)"
 
-echo "PASS: all carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace is refused to a level-0 LAN guest (whose /status still answers) while the owner's own replace still sets the replacement, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone, and a plain formula card in the projector projects its 27 cells as tinted formula planes at scale 146 while the scan-card hologram is unchanged"
+echo "PASS: all carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace is refused to a level-0 LAN guest (whose /status still answers) while the owner's own replace still sets the replacement, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone, and a plain formula card in the projector projects its 27 cells as tinted formula planes at scale 146 while the scan-card hologram is unchanged, and a composer ghost slot stamps stone onto the second child so the ghosted composition projects its 45 cells with the ghost child's stone cells against the plain child's default planes in the projector while the same card still builds all 45 cells in a charged Builder"

@@ -2026,12 +2026,27 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 ## Publishing
 
 MIT, rank 0. The current artifact is `ports/rftoolsbuilder/rftoolsbuilder.hmod`
-(**174,244 B**, `d0f1df7ecbf812115560042b59ef4cbc19605c04aaed5bc28845c2cabb02c1f8`), version **0.2.18** — an **update** of the entry
+(**180,846 B**, `be12e842cb4198f0dd5e81983436bcb6048e03b18c53861d8e07a8bf0c2b933f`), version **0.2.20** — an **update** of the entry
 this campaign owns (`Add rftoolsbuilder 0.2.0`, PR #1276, then 0.2.2 merged; 0.2.3 through
-0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.18` and
-the body names the superseded PR. Versions 0.2.11–0.2.14 were verified but stayed
+0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.20` and
+the body names the superseded PR (#1827). Versions 0.2.11–0.2.14 were verified but stayed
 unpublished; **no registry or PR API call was made by this slice**. Publishing
 still needs the maintainer's approval (ARCHITECTURE.md §8).
+
+**Changelog (0.2.20) — supersedes 0.2.19:**
+
+- **Composer ghost materials.** A composer ghost slot now stamps its material
+  onto that tab's composition child (`/rftoolsbuilder composerghost`), the
+  stamp is saved on the composed card as the jar's `ghostBlock`, and the
+  projector wears that block on the ghost child's cells while the plain
+  child's cells keep the default planes; the Builder replay of a ghosted
+  card is unchanged (the ghost colours projection only). 129 tests (was 125);
+  in game `PASS` + `EXIT:0` with the parsed 45-cell projection and a
+  screenshot showing both materials in one frame; `SELFTEST=ghost`, the
+  unmodded control and the chunk-load leg re-run (`EXIT:1`/`EXIT:1`/`EXIT:0`).
+  The jar's map-colour tinted planes stay `blocked(MapColor id-to-RGB table)`
+  (slice-20 section). The orchestrator appends 0.2.20 to PR #1827; this slice
+  publishes nothing.
 
 **Changelog (0.2.18) — supersedes 0.2.17:**
 
@@ -3621,3 +3636,201 @@ Beside it, the pin-gated re-checks stay next-pin only — the card screen
 handle at 11cd443)`); briefs must **not** re-dispatch either at 11cd443.
 Publishing stays the orchestrator's (`Update rftoolsbuilder 0.2.19` on the open
 PR); no registry/PR API call was made by this slice.
+
+## Slice 20 (0.2.20, 2026-12-12) — composer ghost materials
+
+The gap lines this slice answers, verbatim from slice 19's *Next slice* above
+and slice 18's composer row: *"carry `ghostBlock` per `CompositionChild`* …
+*`SLOT_GHOSTS=10` … `updateOutput()` copies each non-empty TAB card, sets its
+modifier and ghost material"* (the ghost slots stayed empty) and slice 19's
+`blocked(ghostBlock not carried in CompositionChild)`. Gate first, per part;
+no publishing by this slice (the orchestrator appends 0.2.20 to PR #1827).
+GuiShapeCard and spawn protection were not re-dispatched at `11cd443`
+(pin-gated; next-pin re-check only).
+
+### The jar's ghost path (re-derived, `javap -p -c` over the jar)
+
+| Part | Jar facts |
+|---|---|
+| Child record | `ShapeCardData.ShapeCardChild(stack, modifier, Optional<ResourceLocation> ghostBlock)`; codec field name `ghostBlock` |
+| Stamping | `ShapeCardItem.setGhostMaterial(card, ghostStack)`: an empty stack or a non-block/air item (`Block.byItem == AIR`) clears `ghostBlock`; else it stamps that block's id. `getGhostBlock` reads it back |
+| Composer | `ComposerTileEntity.updateOutput`: for tab `i` in 0..9, copy the tab card, `setModifier`, `setGhostMaterial(copy, slot 10+i)`, add `ShapeCardChild(copy, modifier, getGhostBlock(copy))`; write children onto OUT, shape = COMPOSITION solid |
+| Formula setup | `FormulaComposition.setup` per child: `blockStates[i]` = the ghost block's default state when `ghostBlock` is present and `Tools.getBlock(id)` resolves, else null |
+| Winner | `FormulaComposition.isInside` resets `blockState` per cell, then per hit child: UNION overwrites with `blockStates[i]` (falling back to the child's `getLastState()` when null); SUBTRACT clears inside only; INTERSECT assigns only while `blockState` is still null (else inside := false). `getLastState()` returns the survivor. A plain child's last state is null, a scan child's is its scanned state (scan children are not carried here, slice-19 deviation) |
+| Colour | The server allocates the winner's state into the palette; the client colours it by `ShapeBlockInfo.getColor` — the block's `MapColor` (lava/nether-brick constants aside) — or draws block models under `renderBlockModels` (default off). A plain formula never reads `ghostBlock` |
+
+### Per-part pin surface verdicts (pin `11cd443`)
+
+| Part | Verdict |
+|---|---|
+| Ghost carriage in the saved child | **PASS** — the port's own card component gains the jar's `ghostBlock` key per child compound; it rides every saved-card path (`put_children`/`children_of` are the one seam) |
+| Ghost source (composer ghost slots) | **PASS by command** (slice-18 precedent): `/rftoolsbuilder composerghost <pos> <slot> <block\|none>` stamps a validated block id into the composer's saved ghost slot (`compGhost<slot>`); empty and `minecraft:air` clear it, exactly `setGhostMaterial`. The tick already rewrites OUT when its inputs differ, and mirrors each ghost slot into container slots 10..=18 as that block's item |
+| Winner rule | **PASS** — pure `composition_eval`: the jar's UNION-overwrite / SUBTRACT / INTERSECT-first-winner assignment over each child's ghost id (the `getLastState()` fallback term is null for every plain child carried) |
+| Ghost display | **PASS as block model** — a ghost cell's plane names the ghost block and the existing submit branch draws its model, as scan cells do. **`blocked(MapColor id-to-RGB table)`** for the jar's default tinted plane: the pin exposes `BlockStates::map_color` (the MapColor *id*, 0..61) but no id-to-RGB table in the SDK surface or the pin crates (grepped), so the jar's map-colour plane colour is not reproduced; the block-model draw is the jar's `renderBlockModels` mode |
+| Unknown ghost block | **PASS** — `Tools.getBlock == null` leaves the state null (palette 0) in the jar; the submit now falls back to the COL_DEFAULT tinted cube when `block_key` cannot resolve a plane's block instead of skipping the cell |
+| Ghost solidity in the visibility cull | **not carried** — the cull stays slice 19's set-membership test (`is_solid_render` exists at the pin but the per-cell state read is not wired); a solid ghost (stone in the rig) culls exactly as the jar's |
+
+### What the port carries
+
+- **Pure rules** (`runtime.rs`): `CompositionChild.ghost: Option<String>` and
+  `ComposerInput.ghost`, stamped by `composer_children`;
+  `composition_eval` carries the winner rule for both the Builder's cell set
+  (`composition_cells`, behaviour unchanged) and the projector's planes
+  (`composition_plane_cells` names each cell's winning ghost block) — four
+  tests (129 in all).
+- **Glue** (`support.rs`): the `ghostBlock` child key in saved cards;
+  `/rftoolsbuilder composerghost` (a `resource:minecraft:block` argument,
+  as `replace` spells one — `word` rejects `:`), its `none` clear form, the
+  saved `compGhost<slot>` ids feeding `composer_inputs`, and the container
+  mirror. The direct `/rftoolsbuilder compose` authoring stamps no ghost
+  (a child authored there has an empty ghost slot, the jar's default).
+- Version 0.2.20. Changelog: a composer ghost slot now stamps its material
+  onto that tab's composition child, the stamp is saved on the composed
+  card, and the projector wears that block on the ghost child's cells while
+  the plain child's cells keep the default planes; the Builder replay of a
+  ghosted card is unchanged (the ghost colours projection only).
+
+### Deviations (slice-19 deviation 3, updated)
+
+3. **Projector render**: scan volumes draw block models; plain and
+   composition cards draw their formula planes as COL_DEFAULT tinted cubes,
+   and a composition cell whose winning child carries a ghost block now
+   draws that block's model instead (slice 20). `blocked(MapColor
+   id-to-RGB table)` for the jar's default map-colour tinted planes. A
+   composition **scan child's** scanned blocks are still not carried
+   (`CompositionChild` holds cards, not volumes), ghost solidity does not
+   feed the visibility cull, and scanline, grayscale, sound and auto-rotate
+   remain not carried. Planes are per-cell cubes, not the jar's merged
+   untextured strips.
+
+### Red → green
+
+- **Red (unit):** four new tests written first failed to compile
+  (`evidence/rftoolsbuilder/red-ghost-compile.log`): `no field ghost on type
+  CompositionChild`, 8 errors, `TEST_EXIT:101`. Green after the runtime:
+  `129 passed; 0 failed` (was 125).
+- **Red (vision, three frames):** the first ghost screenshot was framed like
+  the formula leg's and cropped this wider 5-cell union to one purple plane
+  face (`e2e-projector-ghost-cropped.png`); a south-east spot then stood off
+  the platform edge and the player fell to the terrain
+  (`e2e-projector-ghost-terrain.png`), and a spot 14 blocks south was inside
+  the surrounding hills (`e2e-projector-ghost-hills.png`). The final frame
+  reuses the formula leg's platform spot, aimed at the union's centre
+  (below).
+
+### In game (0.2.20)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log`:
+
+```
+composer ghost: Composer tab 2 ghost: minecraft:stone
+composer ghost status: Composer at 78 102 -71: 2 children, 45 cells
+projector ghost load: Projector card loaded: 45 cells
+projector ghost status: Projector at 82 102 -71: projecting 45 cells, offset 4, scale 146, angle 0
+ghost replay status: Builder at 90 101 -47: Composition, 45 cells, 45 placed, scan complete
+ghost replay chest stone: 1683 (expected 1683)
+PASS: ... (every earlier phase green on the same run, the ghost clause last)
+EXIT:0
+```
+
+Vision: `e2e-projector-ghost.png` was opened with the image reader — the
+projected union hangs over the platform mid-frame, top-cropped as slice 19's
+formula frame was: the plain child's flat purple plane face stands
+centre-left and the ghost child's grey stone block faces fill the right
+portion, the two meeting at the overlap face, agreeing with the parsed
+`projecting 45 cells, offset 4, scale 146, angle 0` readout in the same
+frame's chat. Both materials are in frame in this single shot (not
+sequential frames).
+
+Every assertion can fail: `SELFTEST=ghost` expects the stamp reply to name
+`minecraft:dirt` and ends `FAIL: the ghost slot did not stamp
+minecraft:dirt onto tab 2: Composer tab 2 ghost: minecraft:stone` +
+`EXIT:1`; the unmodded control ends `EXIT:1` at the first give.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=ghost` | `FAIL: the ghost slot did not stamp minecraft:dirt onto tab 2` + `EXIT:1` | `../rftoolsbuilder-e2e/e2e-ghost-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `../rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (slice 5 leg, re-run) | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-chunkload.log` |
+
+**Coverage — the ghost families:**
+
+| family | status | proof |
+|---|---|---|
+| ghost stamp from the ghost slot (set + clear semantics) | **tested** | unit: stamp and empty-slot inputs; in game: parsed `Composer tab 2 ghost: minecraft:stone` reply |
+| ghost carriage on the saved composed card | **tested** | unit: child compounds (via the projector rule tests over saved children); in game: the card taken from the composer projects ghosted after a projector load/unload round trip |
+| winner rule (union overwrite, intersect first-winner) | **tested** | unit: the three plane tests over overlapping children |
+| ghost cells wear the ghost block | **tested** | unit: 26 stone planes on the ghost child's shell; in game: parsed `projecting 45 cells` + screenshot read by eye |
+| plain child keeps the default planes | **tested** | unit: plain cells carry no palette block; in game: the same screenshot, purple planes west |
+| Builder replay unchanged by the ghost | **tested** | in game: the same physical card builds `45 placed`, chest loses exactly 45 stone, on the same run |
+| jar's map-colour tinted planes | **blocked(MapColor id-to-RGB table)** | the pin exposes the MapColor id only; ghost cells draw block models (deviation 3) |
+| ghost solidity in the visibility cull | **not ported** | recorded deviation; the stone rig culls as the jar's solid state does |
+
+### Ladder (0.2.20)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`); compiles/tests forwarded. `BUILD_LOCAL=1`
+only for: the rustfmt applies on the three src files, the `cargo horizon-mod`
+check/build/file-check/fits package steps, and the launcher bundle-game build +
+e2e legs (local bundle export). `HORIZON_SDK_BASE=.../sdk/11cd443/channel` for
+check/fits.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, four new tests first | 8 compile errors, `TEST_EXIT:101` | `red-ghost-compile.log` |
+| unit tests | `cargo test --offline` | `129 passed; 0 failed` (was 125) | `sdk-test-ghostmaterials.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `clippy-ghostmaterials.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_CHECK_EXIT:0` | `fmt-ghostmaterials.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files ...` | `recipe-guard-ghostmaterials.log` |
+| SDK gate | `cargo horizon-mod check` | 790 API items, `Made for 11cd443.`, exit 0 | `check-ghostmaterials.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` x2 | `CMP` identical, 180,846 B, sha256 `be12e842cb4198f0dd5e81983436bcb6048e03b18c53861d8e07a8bf0c2b933f` | `build-ghostmaterials.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.20 (native-mod, format native-1/11cd443.../e59da90..., for 26.3)`, exit 0 | `file-check-fits-ghostmaterials.log` |
+| fits, the pin | `... --build 11cd4438...` | `11cd443  made for`, exit 0 | same |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (97 entries, runtime byte-identical, skills gate PASS) | — |
+| game build | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | exit 0 | `../rftoolsbuilder-e2e/bundle-game-build-0220.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; ghost-selftest and control `EXIT:1`; chunkload `PASS` | `../rftoolsbuilder-e2e/*.log` |
+| slice gate | `check-slice.py rftoolsbuilder --strict` | exit 0 | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the jar's map-colour projector planes — `blocked(MapColor
+id-to-RGB table)` above. Gap lines: slice 20's per-part verdict *"the pin
+exposes `BlockStates::map_color` (the MapColor *id*, 0..61) but no
+id-to-RGB table"* and slice 19's `ShapeBlockInfo.getColor` (SUPPORT/default
+`COL_DEFAULT`, lava and nether-brick constants, else the block's MapColor,
+red map colour keeping `COL_DEFAULT`). Why it fits the tier: the same
+pure-rule + submit shape as slices 19–20 — re-measure the pin for an
+id-to-RGB surface (or derive the table from the prepared 26.3 resources if
+one is published there); if present, ghost and scan plane cells tint by
+their block's map colour instead of drawing block models, and the
+`renderBlockModels` toggle's off-state (tinted planes) matches the jar
+default. Exact in-game assertion: the ghosted composition of this slice in
+the projector, assert the parsed `projecting 45 cells` readout **and** a
+screenshot read by eye showing the ghost child's cells tinted stone-grey
+(MapColor stone) against the plain child's `COL_DEFAULT` planes, with
+`SELFTEST=mapcolour` expecting the block-model draw to `EXIT:1`; the scan
+hologram and Builder replay stay 27/45 in the same run. Beside it, the
+pin-gated re-checks stay next-pin only — the card screen (`GuiShapeCard`,
+still `blocked(no item-scoped screen hook at 11cd443)`) and spawn protection
+(still `blocked(no mayInteract handle at 11cd443)`); briefs must **not**
+re-dispatch either at 11cd443. Publishing stays the orchestrator's
+(`Update rftoolsbuilder 0.2.20` on the open PR); no registry/PR API call was
+made by this slice.
+
+Finish-only respawn record (2026-12-12): the predecessor agent died on a
+provider error with the `SELFTEST=ghost` leg still running (build-slot 3,
+game process under the `~/.cache/horizon-e2e` scratch). The respawn
+inspected it, adopted and monitored that same leg to its end — `FAIL: the
+ghost slot did not stamp minecraft:dirt onto tab 2: Composer tab 2 ghost:
+minecraft:stone` + `EXIT:1` (`e2e-ghost-selftest.log`) — started no
+duplicate leg, re-read `e2e-projector-ghost.png` by eye (purple default
+planes and the ghost child's textured block faces in one frame, chat
+reading `projecting 45 cells, offset 4, scale 146, angle 0`), verified the
+0.2.20 package bytes (`180,846 B`, sha256 `be12e842…b933f`), updated the
+Publishing artifact line above, and re-ran both gates fresh (exit 0, both
+suite forms). `BUILD_LOCAL` was left unset (default, 2026-12-12 ruling);
+no build was needed — the bundle-game build and ladder were the
+predecessor's, re-verified from their logs.

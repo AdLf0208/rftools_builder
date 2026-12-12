@@ -345,9 +345,10 @@ pub enum SkipReason {
 }
 
 /// One shape card's parameters: the subset of upstream's `ShapeCardData` that
-/// decides where a shape is. `channel`, `scanId`, `children`, `ghostBlock` and the
-/// corner-selection `mode` are not carried (notes.md); `kind`, `voiding` and
-/// `tag_matching` are the quarry's.
+/// decides where a shape is. `channel`, `scanId`, `children` and the
+/// corner-selection `mode` are not carried on the card itself (notes.md);
+/// `kind`, `voiding` and `tag_matching` are the quarry's. A composition
+/// *child* additionally carries its ghost material ([`CompositionChild`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card {
     /// The shape this card draws.
@@ -405,13 +406,17 @@ impl ShapeOperation {
 }
 
 /// One child of a composition card (`ShapeCardData.ShapeCardChild`): a shape
-/// card plus the operation and modifier the composer applies to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// card plus the operation and modifier the composer applies to it, and the
+/// ghost material (`ghostBlock`, a block id) its ghost slot stamped onto it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompositionChild {
     /// The child card's own shape, dimension, offset and turn.
     pub card: Card,
     /// How this child combines with the ones before it.
     pub operation: ShapeOperation,
+    /// The ghost block's id (`ShapeCardData.ghostBlock`): the material this
+    /// child's projector planes wear, or `None` for the default material.
+    pub ghost: Option<String>,
 }
 
 /// One cell of a scan card's saved volume: a position relative to the Builder
@@ -519,20 +524,7 @@ pub fn composition_cells(children: &[CompositionChild]) -> CellSet {
         for y in min[1]..max[1] {
             for z in min[2]..max[2] {
                 let pos = [x, y, z];
-                let mut inside = false;
-                for child in children {
-                    let hit = child.card.contains([0, 0, 0], pos);
-                    match child.operation {
-                        ShapeOperation::Union => inside |= hit,
-                        ShapeOperation::Subtract => {
-                            if hit {
-                                inside = false;
-                            }
-                        }
-                        ShapeOperation::Intersect => inside = hit && inside,
-                    }
-                }
-                if inside {
+                if composition_eval(children, pos).0 {
                     cells.push(pos);
                     if cells.len() as u64 >= MAX_CARD_CELLS {
                         break;
@@ -542,6 +534,92 @@ pub fn composition_cells(children: &[CompositionChild]) -> CellSet {
         }
     }
     CellSet::from_cells(cells)
+}
+
+/// One cell of a composition, evaluated the jar's way
+/// (`FormulaComposition.isInside`): whether the composition covers `pos`
+/// (relative to the Builder at the origin, children already offset) and the
+/// block id of the winning child's material — the last state the jar's
+/// `blockState` assignment leaves behind.
+///
+/// The jar assigns per hit: UNION overwrites with that child's ghost state
+/// (its `blockStates` entry, or the child's own last state when it has no
+/// ghost — null for every plain child this port carries), SUBTRACT clears
+/// inside only, and INTERSECT assigns only while no earlier winner stands.
+/// A winning `None` is the jar's palette value 0 (the default material).
+fn composition_eval(children: &[CompositionChild], pos: [i32; 3]) -> (bool, Option<String>) {
+    let mut inside = false;
+    let mut winner: Option<String> = None;
+    for child in children {
+        let hit = child.card.contains([0, 0, 0], pos);
+        match child.operation {
+            ShapeOperation::Union => {
+                if hit {
+                    inside = true;
+                    winner = child.ghost.clone();
+                }
+            }
+            ShapeOperation::Subtract => {
+                if hit {
+                    inside = false;
+                }
+            }
+            ShapeOperation::Intersect => {
+                if hit && inside {
+                    if winner.is_none() {
+                        winner = child.ghost.clone();
+                    }
+                } else {
+                    inside = false;
+                }
+            }
+        }
+    }
+    (inside, winner)
+}
+
+/// The cells a composition covers with the composer card's own offset added,
+/// each named with its winning ghost block (`None` for the default
+/// material). Positions are relative to the Builder at the origin.
+#[must_use]
+pub fn composition_plane_cells(
+    children: &[CompositionChild],
+    offset: [i32; 3],
+) -> Vec<([i32; 3], Option<String>)> {
+    let moved: Vec<CompositionChild> = children
+        .iter()
+        .map(|child| CompositionChild {
+            card: Card {
+                offset: [
+                    child.card.offset[0] + offset[0],
+                    child.card.offset[1] + offset[1],
+                    child.card.offset[2] + offset[2],
+                ],
+                ..child.card
+            },
+            operation: child.operation,
+            ghost: child.ghost.clone(),
+        })
+        .collect();
+    let Some((min, max)) = composition_bounds(&moved) else {
+        return Vec::new();
+    };
+    let mut cells = Vec::new();
+    for x in min[0]..max[0] {
+        for y in min[1]..max[1] {
+            for z in min[2]..max[2] {
+                let pos = [x, y, z];
+                let (inside, winner) = composition_eval(&moved, pos);
+                if inside {
+                    cells.push((pos, winner));
+                    if cells.len() as u64 >= MAX_CARD_CELLS {
+                        return cells;
+                    }
+                }
+            }
+        }
+    }
+    cells
 }
 
 /// The cells a composition covers with the composer card's own offset added
@@ -561,6 +639,7 @@ pub fn composition_cells_at(children: &[CompositionChild], offset: [i32; 3]) -> 
                 ..child.card
             },
             operation: child.operation,
+            ghost: child.ghost.clone(),
         })
         .collect();
     composition_cells(&moved)
@@ -691,7 +770,7 @@ pub const SCANNER_MAX_OFFSET: i32 = 2048;
 /// spends walking x-slices of the scan box.
 pub const SCANNER_SURFACE_PER_TICK: i32 = 262_144;
 /// `ComposerTileEntity.SLOT_COUNT`: the input card tabs, slots 1..=9 beside the
-/// output slot 0 (and the ghost slots 10..=18 this package leaves empty).
+/// output slot 0 (and the ghost slots 10..=18 beside them).
 pub const COMPOSER_TABS: usize = 9;
 /// `ProjectorTileEntity`'s default `verticalOffset` 0.2, as `getOffsetInt`
 /// reads it: round(0.2 * 20).
@@ -755,10 +834,11 @@ pub fn scanner_line(
     }
 }
 
-/// One composer input tab (`ComposerTileEntity.SLOT_TABS` + its `ShapeModifier`):
-/// the card in the tab and the modifier its slot applies to the copy the
-/// composer writes onto the output card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One composer input tab: the card in the tab (`SLOT_TABS`), the modifier
+/// its slot applies to the copy the composer writes onto the output card
+/// (its `ShapeModifier`), and the ghost material stamped onto that copy
+/// (the matching `SLOT_GHOSTS` slot).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComposerInput {
     /// The card standing in the tab.
     pub card: Card,
@@ -766,12 +846,16 @@ pub struct ComposerInput {
     pub operation: ShapeOperation,
     /// The turn and mirror set into the child copy (`ShapeModifier`).
     pub modifier: Modifier,
+    /// The ghost slot's block id (`ShapeCardChild.ghostBlock`), if the slot
+    /// holds one.
+    pub ghost: Option<String>,
 }
 
 /// The children `ComposerTileEntity.updateOutput` writes onto the output card:
 /// slots 1..=9 in order, empty tabs skipped, each card copied with its slot's
-/// modifier set into it. The ghost material a ghost slot would stamp onto the
-/// child (`ShapeCardChild.ghostBlock`) is not carried.
+/// modifier set into it and its ghost slot's material stamped onto the child
+/// (`ShapeCardItem.setGhostMaterial`: an empty slot or an air item leaves the
+/// child's `ghostBlock` empty, which the caller normalizes to `None`).
 #[must_use]
 pub fn composer_children(inputs: &[Option<ComposerInput>]) -> Vec<CompositionChild> {
     inputs
@@ -783,6 +867,7 @@ pub fn composer_children(inputs: &[Option<ComposerInput>]) -> Vec<CompositionChi
                 ..input.card
             },
             operation: input.operation,
+            ghost: input.ghost.clone(),
         })
         .collect()
 }
@@ -890,11 +975,10 @@ pub const PROJECTOR_DEFAULT_TINT: u32 = 0x007F_4C7F;
 /// `getRenderPositions` enumerates `x - dim/2 .. dim/2`).
 ///
 /// `block` is the cell's palette state when the formula names one — a scan
-/// cell's scanned block (`FormulaScan.getLastState`) — and `None` for the
-/// palette value 0 described at [`PROJECTOR_DEFAULT_COLOUR`]. A composition
-/// child's ghost block would name its block here the same way
-/// (`FormulaComposition.setup` reads `ShapeCardChild.ghostBlock`); this
-/// package does not carry ghost blocks, so its composition cells are `None`.
+/// cell's scanned block (`FormulaScan.getLastState`), or a composition
+/// cell's winning child's ghost block (`FormulaComposition.setup` reads
+/// `ShapeCardChild.ghostBlock` into that child's state) — and `None` for the
+/// palette value 0 described at [`PROJECTOR_DEFAULT_COLOUR`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectorPlaneCell {
     /// The cell's position relative to the projector's centre.
@@ -935,10 +1019,9 @@ pub fn projector_plane_cells(
             .iter()
             .map(|cell| (cell.relative, Some(cell.block.clone())))
             .collect(),
-        Shape::Composition => composition_cells_at(children, card.offset)
-            .positions()
-            .iter()
-            .map(|pos| (centred(*pos), None))
+        Shape::Composition => composition_plane_cells(children, card.offset)
+            .into_iter()
+            .map(|(pos, ghost)| (centred(pos), ghost))
             .collect(),
         _ => {
             // Culling can drop cells, so enumerate past the emit cap; the
@@ -5237,6 +5320,7 @@ mod tests {
                 ..Card::default()
             },
             operation,
+            ghost: None,
         }
     }
 
@@ -5582,6 +5666,7 @@ mod tests {
                 card: composer_box([0, 0, 0]),
                 operation: ShapeOperation::Union,
                 modifier: Modifier::default(),
+                ghost: None,
             }),
             None,
             Some(ComposerInput {
@@ -5591,6 +5676,7 @@ mod tests {
                     rotation: Rotation::Y,
                     flip_y: true,
                 },
+                ghost: None,
             }),
         ];
         let children = composer_children(&inputs);
@@ -5770,6 +5856,118 @@ mod tests {
         assert_eq!(cells.len(), 2);
         assert_eq!(cells[0].block.as_deref(), Some("minecraft:stone"));
         assert_eq!(cells[1].block.as_deref(), Some("minecraft:dirt"));
+    }
+
+    #[test]
+    fn the_composer_stamps_the_ghost_material_from_the_ghost_slot() {
+        // `ComposerTileEntity.updateOutput` copies each tab card, sets its
+        // modifier and stamps the ghost slot's material onto the child
+        // (`ShapeCardItem.setGhostMaterial`); an empty ghost slot leaves the
+        // child's `ghostBlock` empty.
+        let ghosted = composer_children(&[Some(ComposerInput {
+            card: Card::default(),
+            operation: ShapeOperation::Union,
+            modifier: Modifier::default(),
+            ghost: Some("minecraft:stone".to_owned()),
+        })]);
+        assert_eq!(ghosted.len(), 1);
+        assert_eq!(ghosted[0].ghost.as_deref(), Some("minecraft:stone"));
+        let plain = composer_children(&[Some(ComposerInput {
+            card: Card::default(),
+            operation: ShapeOperation::Union,
+            modifier: Modifier::default(),
+            ghost: None,
+        })]);
+        assert_eq!(plain[0].ghost, None, "no ghost slot, no ghost material");
+    }
+
+    #[test]
+    fn projector_planes_wear_the_winning_childs_ghost_block() {
+        // Two disjoint 3x3x3 union children; the second wears stone. Each
+        // solid box emits its 26-cell shell: the plain child's planes stay
+        // palette 0 (None), the ghost child's name the stone block.
+        let parent = card(Shape::Composition, true, [3, 3, 3]);
+        let mut ghost_child = box_child([3, 0, 0], ShapeOperation::Union);
+        ghost_child.ghost = Some("minecraft:stone".to_owned());
+        let children = [box_child([-3, 0, 0], ShapeOperation::Union), ghost_child];
+        let cells = projector_plane_cells(parent, &children, &[], 8192);
+        assert_eq!(cells.len(), 52, "two 26-cell shells");
+        let stone: Vec<_> = cells
+            .iter()
+            .filter(|cell| cell.block.as_deref() == Some("minecraft:stone"))
+            .collect();
+        assert_eq!(stone.len(), 26, "the ghost child's whole shell wears stone");
+        assert!(
+            stone.iter().all(|cell| cell.relative[0] >= 2),
+            "stone planes sit on the ghost child (x 2..=4 centred)"
+        );
+        assert!(
+            cells
+                .iter()
+                .filter(|cell| cell.relative[0] < 0)
+                .all(|cell| cell.block.is_none()),
+            "the plain child's planes carry no palette block"
+        );
+    }
+
+    #[test]
+    fn a_later_union_child_overwrites_the_ghost_winner() {
+        // `FormulaComposition.isInside` UNION: a hit assigns that child's
+        // ghost state (or its last state when it has none) over any earlier
+        // winner. The ghosted first child's dirt therefore survives only on
+        // cells the plain second child does not also cover.
+        let parent = card(Shape::Composition, true, [3, 3, 3]);
+        let mut first = box_child([0, 0, 0], ShapeOperation::Union);
+        first.ghost = Some("minecraft:dirt".to_owned());
+        let children = [first, box_child([2, 0, 0], ShapeOperation::Union)];
+        let cells = projector_plane_cells(parent, &children, &[], 8192);
+        let at = |pos: [i32; 3]| {
+            cells
+                .iter()
+                .find(|cell| cell.relative == pos)
+                .map(|cell| cell.block.as_deref())
+        };
+        assert_eq!(
+            at([1, 1, 0]),
+            Some(None),
+            "the shared face wears the later (plain) child's null state"
+        );
+        assert_eq!(
+            at([-1, 0, 0]),
+            Some(Some("minecraft:dirt")),
+            "a first-child-only cell keeps its ghost dirt"
+        );
+        assert_eq!(
+            at([3, 0, 0]),
+            Some(None),
+            "a second-child-only cell is plain"
+        );
+    }
+
+    #[test]
+    fn an_intersect_child_keeps_the_first_winners_ghost() {
+        // INTERSECT assigns a state only while `blockState` is still null, so
+        // the first child's ghost (stone) wins the shared face over the
+        // intersecting child's dirt, and the composition is the 9-cell face.
+        let parent = card(Shape::Composition, true, [3, 3, 3]);
+        let mut first = box_child([0, 0, 0], ShapeOperation::Union);
+        first.ghost = Some("minecraft:stone".to_owned());
+        let mut second = box_child([2, 0, 0], ShapeOperation::Intersect);
+        second.ghost = Some("minecraft:dirt".to_owned());
+        let children = [first, second];
+        assert_eq!(
+            composition_cells_at(&children, [0, 0, 0]).len(),
+            9,
+            "the intersect is the shared 3x3 face"
+        );
+        let cells = projector_plane_cells(parent, &children, &[], 8192);
+        assert_eq!(cells.len(), 9, "a flat face has no interior cell to cull");
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.block.as_deref() == Some("minecraft:stone")),
+            "every plane of the face wears the first child's ghost stone"
+        );
     }
 
     #[test]
