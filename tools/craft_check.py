@@ -179,6 +179,25 @@ def main() -> int:
         "rftoolsbuilder:builder", 1, "rftoolsbase:machine_frame",
     )
 
+    # --- the composer: PQP / QFQ / PQP (paper, brick, machine frame) -----
+    # The scanner and projector recipes are not carried: they take
+    # `rftoolsbase:infused_diamond`, which the sibling rftoolsbase port does
+    # not register, so carrying them would ship dead data (notes.md slice 18).
+    check(
+        "composer: 4 paper + 4 brick + 1 machine frame",
+        [
+            ("minecraft:paper", 4),
+            ("minecraft:brick", 4),
+            ("rftoolsbase:machine_frame", 1),
+        ],
+        [
+            ("minecraft:paper", at(100, 102, 106, 108)),
+            ("minecraft:brick", at(101, 103, 105, 107)),
+            ("rftoolsbase:machine_frame", at(104)),
+        ],
+        "rftoolsbuilder:composer", 1, "rftoolsbase:machine_frame",
+    )
+
     # --- controls: a wrong ingredient leaves the result empty -------------
     empty_control(
         "shape card with a stick where the paper goes",
@@ -195,6 +214,21 @@ def main() -> int:
             ("minecraft:bricks", at(101, 107)),
             ("minecraft:iron_ingot", at(104)),
             ("minecraft:redstone", at(103, 105)),
+        ],
+    )
+    empty_control(
+        "composer with a stick where the brick goes",
+        [
+            ("minecraft:paper", 4),
+            ("minecraft:brick", 3),
+            ("minecraft:stick", 1),
+            ("rftoolsbase:machine_frame", 1),
+        ],
+        [
+            ("minecraft:paper", at(100, 102, 106, 108)),
+            ("minecraft:brick", at(103, 105, 107)),
+            ("minecraft:stick", at(101)),
+            ("rftoolsbase:machine_frame", at(104)),
         ],
     )
     empty_control(
@@ -219,8 +253,8 @@ def main() -> int:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)
         return 1
-    print("recipe PASS: both carried shaped recipes craft with their declared id and count, "
-          "their ingredients are consumed, the grid empties, and both wrong-ingredient "
+    print("recipe PASS: all three carried shaped recipes craft with their declared id and count, "
+          "their ingredients are consumed, the grid empties, and all three wrong-ingredient "
           "controls leave the result empty")
     return 0
 

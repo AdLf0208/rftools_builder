@@ -55,6 +55,12 @@
 #       Builder's 27-segment bar at a 9-of-27 partial pass and at a 27-of-27 full pass,
 #       and the area ratio equals the placed-cell count the /status readout printed;
 #       looking away at the floor leaves zero magenta pixels.
+#   19. the SCANNER MODULE blocks (slice 18): the scanner captures the 3x3x3 stone
+#       volume its input card names into an output scan card, the projector projects
+#       that card (parsed status at scale 146, screenshot read by eye), a charged
+#       Builder replays the scan card for exactly 27 x 500 FE, and the composer
+#       block writes the two-tab 45-cell union onto its output card for a charged
+#       Builder to build for exactly 45 x 500 FE; idle refusals are parsed.
 #
 # COUNTERFACTUAL=1 puts a vanilla furnace where the Builder goes: the card's
 # `/rftoolsbuilder shape` still writes, but `status` says `not a builder` and
@@ -82,7 +88,9 @@
 # run MUST end in `FAIL:` too.
 # SELFTEST=protected flips the unbreakable-cell expectation to the replacement block, so
 # that run MUST end in `FAIL:` too. SELFTEST=gui expects three container slots where the
-# Builder menu declares the jar's two, so that run MUST end in `FAIL:` too.
+# Builder menu declares the jar's two, so that run MUST end in `FAIL:` too. SELFTEST=composer
+# expects 46 composed cells where the composer block writes the 45-cell union, so that run
+# MUST end in `FAIL:` too.
 #
 # The mod is one flat `.hmod` the launcher compiles into the game, so GAME must
 # name a game the launcher built with it. The Builder's recipe needs
@@ -2021,4 +2029,208 @@ echo "gui after put-back status: $line"
 echo "$line" | grep -q "Box (Solid) 3x3x3 offset 6 0 0" \
     || fail "putting the card back through the menu did not install it: $line"
 
-echo "PASS: both carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace is refused to a level-0 LAN guest (whose /status still answers) while the owner's own replace still sets the replacement, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again)"
+say "== SCANNER MODULE: the scanner captures a volume, the projector shows it, a Builder replays it =="
+# Slice 18 (gap 6): the jar's three scanner-module blocks. The scanner walks
+# the box its IN card names (dim from the card, centre = scanner + card
+# offset) and stamps the OUT card; the projector holds that scan card and
+# submits its cells' block models; a charged Builder then replays the same
+# card for the jar's 500 FE a cell. The composer block writes the same union
+# slice 13 authored by command onto its OUT card. SELFTEST=composer expects
+# 46 composed cells, so that run MUST end in FAIL.
+SCANNER=rftoolsbuilder:scanner
+COMPOSER=rftoolsbuilder:composer
+PROJECTOR=rftoolsbuilder:projector
+# Anchor to the player's current position, as the mover phase does.
+PX18=$(ctl state | jq -r '.player.position[0]' | cut -d. -f1)
+PZ18=$(ctl state | jq -r '.player.position[2]' | cut -d. -f1)
+SCX=$((PX18 - 10)); SCY=102; SCZ=$((PZ18 - 10))
+ctl command "fill $((SCX - 3)) $((SCY - 2)) $((SCZ - 3)) $((SCX + 20)) $((SCY + 5)) $((SCZ + 6)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((SCX - 3)) $((SCY - 2)) $((SCZ - 3)) $((SCX + 20)) $((SCY - 2)) $((SCZ + 6)) minecraft:stone" >/dev/null
+ctl setblock "$SCX" "$SCY" "$SCZ" "$SCANNER" >/dev/null
+[ "$(block_name "$SCX" "$SCY" "$SCZ")" = "$SCANNER" ] || fail "the scanner block is not registered"
+ctl setblock "$((SCX + 12))" "$SCY" "$SCZ" "$COMPOSER" >/dev/null
+[ "$(block_name "$((SCX + 12))" "$SCY" "$SCZ")" = "$COMPOSER" ] || fail "the composer block is not registered"
+ctl setblock "$((SCX + 16))" "$SCY" "$SCZ" "$PROJECTOR" >/dev/null
+[ "$(block_name "$((SCX + 16))" "$SCY" "$SCZ")" = "$PROJECTOR" ] || fail "the projector block is not registered"
+for item in "$SCANNER" "$COMPOSER" "$PROJECTOR"; do
+    ctl give "$item" 1 >/dev/null || fail "cannot give $item"
+done
+ctl wait 10 >/dev/null
+echo "scanner/composer/projector blocks: $(block_name "$SCX" "$SCY" "$SCZ"), $(block_name "$((SCX + 12))" "$SCY" "$SCZ"), $(block_name "$((SCX + 16))" "$SCY" "$SCZ")"
+# Refusals, parsed: an idle scanner and an empty composer/projector say so.
+sline=$(manswer scannerstatus "$SCX" "$SCY" "$SCZ")
+echo "scanner idle status: $sline"
+echo "$sline" | grep -q "no input card" || fail "the idle scanner did not refuse its readout: $sline"
+sline=$(manswer composerstatus "$((SCX + 12))" "$SCY" "$SCZ")
+echo "composer idle status: $sline"
+echo "$sline" | grep -q "0 children, no output card" || fail "the idle composer readout: $sline"
+sline=$(manswer composer "$((SCX + 12))" "$SCY" "$SCZ" take)
+echo "composer take refusal: $sline"
+echo "$sline" | grep -q "no output card in the composer" || fail "the composer take did not refuse: $sline"
+sline=$(manswer projectorstatus "$((SCX + 16))" "$SCY" "$SCZ")
+echo "projector idle status: $sline"
+echo "$sline" | grep -q "idle, no shape card, offset 4, scale 53, angle 0" || fail "the idle projector readout: $sline"
+# The scanned volume: 3x3x3 stone centred at scanner + offset (6,2,0).
+VCX=$((SCX + 6)); VCY=$((SCY + 2)); VCZ=$SCZ
+ctl command "fill $((VCX - 1)) $((VCY - 1)) $((VCZ - 1)) $((VCX + 1)) $((VCY + 1)) $((VCZ + 1)) minecraft:stone" >/dev/null
+ctl command "clear @a" >/dev/null 2>&1 || true
+ctl wait 4 >/dev/null
+ctl give "$CARD" 1 >/dev/null || fail "cannot give the scan input card"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the scan input card"
+ctl wait 6 >/dev/null
+sline=$(answer shape box 3 3 3)
+echo "$sline" | grep -q "Card set to Box (Solid) 3x3x3" || fail "the scan input card was not written: $sline"
+sline=$(answer offset 6 2 0)
+echo "$sline" | grep -q "Card offset set to 6 2 0" || fail "the scan input offset: $sline"
+sline=$(manswer scanner "$SCX" "$SCY" "$SCZ" load)
+echo "scanner load: $sline"
+echo "$sline" | grep -q "Scanner input card loaded: Box 3x3x3 offset 6 2 0" || fail "the scanner did not load the input card: $sline"
+[ "$(count_item "$CARD")" = 0 ] || fail "the scanner load did not take the card from the hand"
+ctl wait 40 >/dev/null
+sline=$(manswer scannerstatus "$SCX" "$SCY" "$SCZ")
+echo "scanner status: $sline"
+echo "$sline" | grep -q "dim 3x3x3 offset 6 2 0 centre $VCX $VCY $VCZ, progress 100, 27 cells, scan complete, output card ready" \
+    || fail "the scanner did not capture the 27-cell volume: $sline"
+sline=$(manswer scanner "$SCX" "$SCY" "$SCZ" take)
+echo "scanner take: $sline"
+echo "$sline" | grep -q "Scanner output card taken: 27 cells" || fail "the scan output card: $sline"
+# The projector loads the scan card the scanner just wrote and projects it.
+PRX=$((SCX + 16)); PRY=$SCY; PRZ=$SCZ
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the scanned card"
+ctl wait 6 >/dev/null
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" load)
+echo "projector load: $sline"
+echo "$sline" | grep -q "Projector card loaded: 27 cells" || fail "the projector did not load the scan card: $sline"
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" on)
+echo "projector on: $sline"
+echo "$sline" | grep -q "Projector on" || fail "the projector did not switch on: $sline"
+sline=$(manswer projectoradjust "$PRX" "$PRY" "$PRZ" scale 146)
+echo "projector adjust: $sline"
+echo "$sline" | grep -q "Projector scale destination 146" || fail "the projector scale destination: $sline"
+ctl wait 160 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector status: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
+    || fail "the projector is not projecting the scanned volume at scale 146: $sline"
+ctl command "time set day" >/dev/null 2>&1 || true
+ctl tp "$PRX.5" "$((PRY + 1))" "$((PRZ + 7)).5" >/dev/null
+ctl wait 8 >/dev/null
+ctl look-at block "$PRX" "$((PRY + 1))" "$PRZ" south >/dev/null 2>&1 || true
+ctl wait 20 >/dev/null
+proj_shot=$EVIDENCE/e2e-projector-scan.png
+ctl screenshot "$proj_shot" >/dev/null 2>&1 || fail "cannot capture the projector frame"
+echo "projector screenshot: $proj_shot"
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" unload)
+echo "projector unload: $sline"
+echo "$sline" | grep -q "Projector card taken" || fail "the projector did not give the card back: $sline"
+# A charged Builder replays the scanned card east and up of itself (the scan
+# offset 6 2 0 the scanner stamped), paying the jar's 500 FE per cell.
+QX=$((PX18 - 14)); QY=101; QZ=$((PZ18 + 14)); qface=south
+ctl command "fill $((QX - 6)) 99 $((QZ - 6)) $((QX + 9)) 106 $((QZ + 6)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((QX - 6)) 100 $((QZ - 6)) $((QX + 9)) 100 $((QZ + 6)) minecraft:stone" >/dev/null
+ctl setblock "$QX" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$QX" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
+ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
+ctl setblock "$QX" "$QY" "$QZ" "$BUILDER" >/dev/null || fail "cannot set the scan replay Builder"
+ctl setblock "$QX" $((QY + 1)) "$QZ" minecraft:chest >/dev/null
+for _ in $(seq 1 27); do ctl container "$QX" $((QY + 1)) "$QZ" minecraft:stone 64 >/dev/null 2>&1 || true; done
+ctl wait 8 >/dev/null
+echo "scan replay Builder charge: $(manswer charge "$QX" "$QY" "$QZ" 1000000)"
+ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
+ctl wait 8 >/dev/null
+install_held_card "Scan"
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "scan replay status: $line"
+echo "$line" | grep -q "Scan, 27 cells, 27 placed, scan complete" || fail "the scanned card did not replay 27 cells: $line"
+replayed=$(volume $((QX + 5)) $((QY + 1)) $((QZ - 1)) $((QX + 7)) $((QY + 3)) $((QZ + 1)) minecraft:stone)
+echo "replayed stone cells: $replayed (expected 27)"
+[ "$replayed" -eq 27 ] || fail "the scan replay wrote $replayed stone cells, expected 27"
+scan_spent=$(spent_of "$(energy "$QX" "$QY" "$QZ")")
+echo "scan replay spent: $scan_spent FE (expected 13500 = 27 x 500)"
+[ "$scan_spent" = 13500 ] || fail "the scan replay spent $scan_spent FE, expected 13500"
+# The composer block: two authored cards into tabs 1 and 2, an empty card
+# into OUT; the tick writes the 45-cell union onto it.
+CPX=$((SCX + 12)); CPY=$SCY; CPZ=$SCZ
+ctl command "clear @a" >/dev/null 2>&1 || true
+ctl wait 4 >/dev/null
+ctl give "$CARD" 1 >/dev/null || fail "cannot give composer card 1"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select composer card 1"
+ctl wait 6 >/dev/null
+sline=$(answer shape box 3 3 3)
+echo "$sline" | grep -q "Card set to Box (Solid) 3x3x3" || fail "composer card 1 was not written: $sline"
+sline=$(manswer composer "$CPX" "$CPY" "$CPZ" load 1)
+echo "composer load 1: $sline"
+echo "$sline" | grep -q "Composer tab 1 loaded: Box 3x3x3 offset 0 0 0" || fail "composer tab 1: $sline"
+ctl give "$CARD" 1 >/dev/null || fail "cannot give composer card 2"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select composer card 2"
+ctl wait 6 >/dev/null
+sline=$(answer shape box 3 3 3)
+echo "$sline" | grep -q "Card set to Box (Solid) 3x3x3" || fail "composer card 2 was not written: $sline"
+sline=$(answer offset 2 0 0)
+echo "$sline" | grep -q "Card offset set to 2 0 0" || fail "composer card 2 offset: $sline"
+sline=$(manswer composer "$CPX" "$CPY" "$CPZ" load 2)
+echo "composer load 2: $sline"
+echo "$sline" | grep -q "Composer tab 2 loaded: Box 3x3x3 offset 2 0 0" || fail "composer tab 2: $sline"
+sline=$(manswer composerop "$CPX" "$CPY" "$CPZ" 2 union none false)
+echo "composerop: $sline"
+echo "$sline" | grep -q "Composer tab 2: union" || fail "the composer modifier: $sline"
+ctl give "$CARD" 1 >/dev/null || fail "cannot give the composer output card"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the composer output card"
+ctl wait 6 >/dev/null
+# The output card carries the projection offset (the jar's parentOffset): the
+# union lands east and above the Builder instead of through it and the floor.
+sline=$(answer shape box 3 3 3)
+echo "$sline" | grep -q "Card set to Box (Solid) 3x3x3" || fail "the composer output card was not written: $sline"
+sline=$(answer offset 6 2 0)
+echo "$sline" | grep -q "Card offset set to 6 2 0" || fail "the composer output offset: $sline"
+sline=$(manswer composer "$CPX" "$CPY" "$CPZ" out)
+echo "composer out: $sline"
+echo "$sline" | grep -q "Composer output card loaded" || fail "the composer output slot: $sline"
+ctl wait 40 >/dev/null
+composer_expect=45
+[ "$SELFTEST" = composer ] && composer_expect=46
+sline=$(manswer composerstatus "$CPX" "$CPY" "$CPZ")
+echo "composer status: $sline"
+echo "$sline" | grep -q "2 children, $composer_expect cells" \
+    || fail "the composer did not compose $composer_expect cells: $sline"
+sline=$(manswer composer "$CPX" "$CPY" "$CPZ" take)
+echo "composer take: $sline"
+echo "$sline" | grep -q "Composer output card taken: 2 children" || fail "the composed card: $sline"
+# A charged Builder builds the composed card's 45-cell union (27 + 27 - 9).
+QX=$((PX18 + 14)); QY=101; QZ=$((PZ18 + 14)); qface=south
+ctl command "fill $((QX - 6)) 99 $((QZ - 6)) $((QX + 9)) 106 $((QZ + 6)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((QX - 6)) 100 $((QZ - 6)) $((QX + 9)) 100 $((QZ + 6)) minecraft:stone" >/dev/null
+ctl setblock "$QX" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$QX" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
+ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
+ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
+ctl setblock "$QX" "$QY" "$QZ" "$BUILDER" >/dev/null || fail "cannot set the composition Builder"
+ctl setblock "$QX" $((QY + 1)) "$QZ" minecraft:chest >/dev/null
+for _ in $(seq 1 27); do ctl container "$QX" $((QY + 1)) "$QZ" minecraft:stone 64 >/dev/null 2>&1 || true; done
+ctl wait 8 >/dev/null
+echo "composition Builder charge: $(manswer charge "$QX" "$QY" "$QZ" 1000000)"
+ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
+ctl wait 8 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the composed card"
+ctl wait 6 >/dev/null
+install_held_card "Composition"
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "composition status: $line"
+echo "$line" | grep -q "Composition, 45 cells, 45 placed, scan complete" \
+    || fail "the composed card did not build its 45-cell union: $line"
+stone_left=$(chest_count "$QX" $((QY + 1)) "$QZ" minecraft:stone)
+echo "composition chest stone: $stone_left (expected 1683)"
+[ "$stone_left" -eq 1683 ] || fail "the composition chest holds $stone_left stone, expected 1683 (1728 - 45)"
+comp_spent=$(spent_of "$(energy "$QX" "$QY" "$QZ")")
+echo "composition spent: $comp_spent FE (expected 22500 = 45 x 500)"
+[ "$comp_spent" = 22500 ] || fail "the composition spent $comp_spent FE, expected 22500"
+
+echo "PASS: all carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace is refused to a level-0 LAN guest (whose /status still answers) while the owner's own replace still sets the replacement, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone"

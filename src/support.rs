@@ -13,10 +13,10 @@
 use std::sync::OnceLock;
 
 use mod_api::{
-    self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntityTickEvent,
-    BlockEntityTicksEvent, BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockState,
-    BlockUpdateFlags, Capability, ClientHost, Command, CommandArgumentValue, CommandSource,
-    Component, Compound, CrosshairTarget, ENERGY, Flow, GuiLayer, GuiLayerDrawEvent,
+    self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntitySubmitEvent,
+    BlockEntityTickEvent, BlockEntityTicksEvent, BlockEntityUpdateTagEvent, BlockKey, BlockPart,
+    BlockState, BlockUpdateFlags, Capability, ClientHost, Command, CommandArgumentValue,
+    CommandSource, Component, Compound, CrosshairTarget, ENERGY, Flow, GuiLayer, GuiLayerDrawEvent,
     GuiLayerPlacement, Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEMS, Identifier,
     InteractionResult, ItemPart, ItemResource, ItemStack, LevelRef, LevelSide, MenuButtonEvent,
     ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerContainerOpenEvent, PlayerRef,
@@ -27,20 +27,23 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    self, BLOCKS_PER_TICK, BUILDER_CELLS, Card, CardKind, CellCharge, CellFacts, ChamberMode,
-    ChamberStatus, DONT_REMOVE_ME, ENERGY_CAPACITY, ENERGY_MAX_INSERT, EnergyStatus,
-    FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode, FluidFacts, FluidStatus, FluidStep,
-    FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT, GUI_INVENTORY_X, GUI_INVENTORY_Y,
-    GUI_RESTART_RECT, GUI_WIDTH, GuiState, INFUSION_FACTOR, LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK,
-    MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE, MOV_SLOT_FLAGS,
-    MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE, MOVER_HAS_CARD,
-    MOVER_MOVING, MoverStatus, Progress, QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep,
-    REPLACE_DENIED, Refusal, RefusalReason, SHIELD_MAX_RF, SHIELD_MAX_SIZE,
-    SHIELD_RECEIVE_PER_TICK, Scan, Shape, ShieldMode, Status, SupportStatus, Voiding,
-    adjusted_cost, arrival_flags, arrived, cell_cost, chamber_cost, chamber_line, chamber_plan,
-    controller_line, energy_line, filter_match, filter_skip_cost, fluid_cost, fluid_line,
-    fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart, gui_slot_positions,
-    mover_available, mover_line, moving_position, power_per_move, replace_permitted, shield_line,
+    self, BLOCKS_PER_TICK, BUILDER_CELLS, COMPOSER_TABS, Card, CardKind, CellCharge, CellFacts,
+    ChamberMode, ChamberStatus, ComposerInput, DONT_REMOVE_ME, ENERGY_CAPACITY, ENERGY_MAX_INSERT,
+    EnergyStatus, FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode, FluidFacts, FluidStatus,
+    FluidStep, FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT, GUI_INVENTORY_X,
+    GUI_INVENTORY_Y, GUI_RESTART_RECT, GUI_WIDTH, GuiState, INFUSION_FACTOR, LEVEL_GAMEMASTERS,
+    LOOKUPS_PER_TICK, MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE,
+    MOV_SLOT_FLAGS, MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE,
+    MOVER_HAS_CARD, MOVER_MOVING, MoverStatus, PROJECTOR_DEFAULT_OFFSET_INT,
+    PROJECTOR_DEFAULT_SCALE_INT, Progress, ProjectorStatus, QUARRY_REPLACE, QUARRY_TOOL, Quarry,
+    QuarryStep, REPLACE_DENIED, Refusal, RefusalReason, SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF,
+    SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape, ShapeOperation, ShieldMode, Status,
+    SupportStatus, Voiding, adjusted_cost, arrival_flags, arrived, cell_cost, chamber_cost,
+    chamber_line, chamber_plan, composer_children, composer_line, controller_line, energy_line,
+    filter_match, filter_skip_cost, fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at,
+    gui_energy_data, gui_restart, gui_slot_positions, mover_available, mover_line, moving_position,
+    power_per_move, projector_line, projector_scale_of_int, projector_step, replace_permitted,
+    scanner_clamp_dimension, scanner_clamp_offset, scanner_line, scanner_progress, shield_line,
     shield_powered, shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume,
     source_to_dest, step_delta, tank_after, total_ticks,
 };
@@ -312,6 +315,72 @@ fn set_shield_energy(nbt: &mut Compound, amount: u32) {
     nbt.insert(key!(K_ENERGY), Tag::Int(amount.min(SHIELD_MAX_RF) as i32));
 }
 
+// --- the scanner module blocks (slice 18, gap 6) ---------------------------
+/// The scanner block (`ScannerBlock`): slots IN 0, OUT 1, FILTER 2, MODIFIER 3.
+const SCANNER_BLOCK: &str = "rftoolsbuilder:scanner";
+const SCANNER_BE_TYPE: &str = "rftoolsbuilder:scanner_block_entity";
+/// The composer block (`ComposerBlock`): OUT 0, tabs 1..=9, ghosts 10..=18.
+const COMPOSER_BLOCK: &str = "rftoolsbuilder:composer";
+const COMPOSER_BE_TYPE: &str = "rftoolsbuilder:composer_block_entity";
+/// The (shape) projector block (`ProjectorBlock`): one card slot 0.
+const PROJECTOR_BLOCK: &str = "rftoolsbuilder:projector";
+const PROJECTOR_BE_TYPE: &str = "rftoolsbuilder:projector_block_entity";
+
+static SCANNER_KEY: OnceLock<BlockKey> = OnceLock::new();
+static COMPOSER_KEY: OnceLock<BlockKey> = OnceLock::new();
+static PROJECTOR_KEY: OnceLock<BlockKey> = OnceLock::new();
+
+fn scanner_key() -> BlockKey {
+    *SCANNER_KEY
+        .get()
+        .expect("registration runs before every hook")
+}
+
+fn composer_key() -> BlockKey {
+    *COMPOSER_KEY
+        .get()
+        .expect("registration runs before every hook")
+}
+
+fn projector_key() -> BlockKey {
+    *PROJECTOR_KEY
+        .get()
+        .expect("registration runs before every hook")
+}
+
+/// Scanner slot prefixes in the saved compound (`<prefix>Item` / `<prefix>Data`,
+/// the Builder's `cardItem`/`cardData` pattern per slot).
+const SCAN_IN: &str = "scanIn";
+const SCAN_OUT: &str = "scanOut";
+/// Composer slot prefixes: the output card and tabs 1..=9 (`compTab1` .. `compTab9`).
+const COMP_OUT: &str = "compOut";
+const COMP_TAB: &str = "compTab";
+/// The composer's per-tab modifiers (`ComposerTileEntity.ops`: `mod_op`,
+/// `mod_rot`, `mod_flipy` under each tab index).
+const K_COMP_OPS: &str = "compOps";
+const K_MOD_OP: &str = "mod_op";
+const K_MOD_ROT: &str = "mod_rot";
+const K_MOD_FLIP_Y: &str = "mod_flipy";
+/// The scanner's in-flight state: the box being walked (`scandimx`..`scanoffz`
+/// in the jar) and the top-left cursor of the slice walk.
+const K_SCAN_DIM: &str = "scanDim";
+const K_SCAN_OFFSET: &str = "scanOffset";
+const K_SCAN_X: &str = "scanX";
+const K_SCAN_DONE: &str = "scanDone";
+/// The projector's saved fields (`active`, `projecting`, the three integer
+/// readouts and their opcode destinations).
+const K_PROJ_ACTIVE: &str = "projActive";
+const K_PROJ_PROJECTING: &str = "projProjecting";
+const K_PROJ_OFFSET: &str = "projOffset";
+const K_PROJ_OFFSET_DEST: &str = "projOffsetDest";
+const K_PROJ_SCALE: &str = "projScale";
+const K_PROJ_SCALE_DEST: &str = "projScaleDest";
+const K_PROJ_ANGLE: &str = "projAngle";
+const K_PROJ_ANGLE_DEST: &str = "projAngleDest";
+/// Cells drawn by one projector submit at most; a scan volume past the cap is
+/// drawn truncated (the jar sends planes per cell over the network instead).
+const PROJECTOR_MAX_DRAW_CELLS: usize = 8192;
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -501,6 +570,84 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
         ..ModEnergyBuffer::default()
     };
     registrar.block_energy(&chamber_block, chamber_battery);
+
+    // --- the scanner module (slice 18) ---------------------------------------
+    // The scanner declares the jar's four slots (IN, OUT, FILTER, MODIFIER);
+    // the filter and modifier items are not carried (recorded deviations), so
+    // slots 2 and 3 stay empty. No energy buffer: in jar 7.0.8 none of the
+    // three scanner-module tile entities holds energy storage (the gate
+    // record in notes.md).
+    let scanner_block = registrar.block_key(SCANNER_BLOCK);
+    let _ = SCANNER_KEY.set(scanner_block);
+    let scanner_kind = registrar
+        .block_entity_type(SCANNER_BE_TYPE)
+        .blocks(&[SCANNER_BLOCK])
+        .build();
+    registrar
+        .block_entity_part(&scanner_kind, Scanner)
+        .expect("one Part per scanner block-entity type");
+    #[expect(
+        clippy::needless_update,
+        reason = "the update is for a field a later game build may add"
+    )]
+    let scanner_container = ModContainer {
+        slots: 4,
+        faces: std::array::from_fn(|_| vec![0, 1, 2, 3]),
+        inputs: vec![0, 1],
+        outputs: vec![0, 1],
+        menu: None,
+        ..ModContainer::default()
+    };
+    registrar.block_container(&scanner_block, scanner_container);
+
+    // The composer declares the jar's 19 slots: OUT 0, tabs 1..=9, ghosts
+    // 10..=18 (the ghost slots stay empty; recorded deviation).
+    let composer_block = registrar.block_key(COMPOSER_BLOCK);
+    let _ = COMPOSER_KEY.set(composer_block);
+    let composer_kind = registrar
+        .block_entity_type(COMPOSER_BE_TYPE)
+        .blocks(&[COMPOSER_BLOCK])
+        .build();
+    registrar
+        .block_entity_part(&composer_kind, Composer)
+        .expect("one Part per composer block-entity type");
+    #[expect(
+        clippy::needless_update,
+        reason = "the update is for a field a later game build may add"
+    )]
+    let composer_container = ModContainer {
+        slots: 19,
+        faces: std::array::from_fn(|_| (0..19).collect()),
+        inputs: (1..19).collect(),
+        outputs: vec![0],
+        menu: None,
+        ..ModContainer::default()
+    };
+    registrar.block_container(&composer_block, composer_container);
+
+    // The projector declares the jar's one card slot.
+    let projector_block = registrar.block_key(PROJECTOR_BLOCK);
+    let _ = PROJECTOR_KEY.set(projector_block);
+    let projector_kind = registrar
+        .block_entity_type(PROJECTOR_BE_TYPE)
+        .blocks(&[PROJECTOR_BLOCK])
+        .build();
+    registrar
+        .block_entity_part(&projector_kind, Projector)
+        .expect("one Part per projector block-entity type");
+    #[expect(
+        clippy::needless_update,
+        reason = "the update is for a field a later game build may add"
+    )]
+    let projector_container = ModContainer {
+        slots: 1,
+        faces: std::array::from_fn(|_| vec![0]),
+        inputs: vec![0],
+        outputs: vec![0],
+        menu: None,
+        ..ModContainer::default()
+    };
+    registrar.block_container(&projector_block, projector_container);
 
     let card = registrar.item_key(CARD_ITEM);
     registrar.item_part(card, ShapeCardItem);
@@ -802,6 +949,93 @@ impl BlockEntityPart for Shielding {
         _event: &mut BlockEntityEvent<'_>,
     ) -> Option<Compound> {
         Some(Compound::new())
+    }
+}
+
+/// The scanner: it ticks a scan of the volume its IN card names.
+struct Scanner;
+
+#[mod_api::horizon_part]
+impl BlockPart for Scanner {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for Scanner {
+    fn block_entity(
+        &self,
+        _level: LevelSide<'_>,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        scanner_tick(host, event);
+    }
+}
+
+/// The composer: it ticks the output-card composition from its tabs.
+struct Composer;
+
+#[mod_api::horizon_part]
+impl BlockPart for Composer {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for Composer {
+    fn block_entity(
+        &self,
+        _level: LevelSide<'_>,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        composer_tick(host, event);
+    }
+}
+
+/// The shape projector: it ticks the projecting flag and the gradual opcode
+/// steps, and submits the held scan card's block models to the client.
+struct Projector;
+
+#[mod_api::horizon_part]
+impl BlockPart for Projector {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for Projector {
+    fn block_entity(
+        &self,
+        _level: LevelSide<'_>,
+        _event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        Some(Compound::new())
+    }
+
+    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        event.ticks = true;
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+        projector_tick(host, event);
+    }
+
+    fn block_entity_update_tag(
+        &self,
+        event: &mut BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<Compound> {
+        Some(projector_update_tag(&event.entity.nbt))
+    }
+
+    fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+        projector_submit(host, event);
     }
 }
 
@@ -3149,6 +3383,34 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event
         .commands
         .push(Command::new("rftoolsbuilder chamberstatus <pos:block_pos>"));
+
+    // The scanner module (slice 18). The jar loads its slots by hand and its
+    // GUI buttons; this package names the slot operations by command, as the
+    // mover/chamber selections are named (recorded simplification).
+    event.commands.push(Command::new(
+        "rftoolsbuilder scanner <pos:block_pos> <mode:word>",
+    ));
+    event
+        .commands
+        .push(Command::new("rftoolsbuilder scannerstatus <pos:block_pos>"));
+    event.commands.push(Command::new(
+        "rftoolsbuilder composer <pos:block_pos> <mode:word> [slot:integer]",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsbuilder composerop <pos:block_pos> <slot:integer> <op:word> <rot:word> <flip:word>",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsbuilder composerstatus <pos:block_pos>",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsbuilder projector <pos:block_pos> <mode:word>",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsbuilder projectoradjust <pos:block_pos> <what:word> <value:integer>",
+    ));
+    event.commands.push(Command::new(
+        "rftoolsbuilder projectorstatus <pos:block_pos>",
+    ));
 }
 
 /// Their bodies (`run_mod_command`).
@@ -3372,6 +3634,58 @@ pub(crate) fn on_run_mod_command(
                 return Flow::Cancel;
             };
             let line = chamber_status(host, *pos);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "scanner" => {
+            let line = scanner_command(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "scannerstatus" => {
+            let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+                feedback(host, "usage: /rftoolsbuilder scannerstatus <x> <y> <z>");
+                return Flow::Cancel;
+            };
+            let line = scanner_status(host, *pos);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "composer" => {
+            let line = composer_command(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "composerop" => {
+            let line = composer_op(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "composerstatus" => {
+            let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+                feedback(host, "usage: /rftoolsbuilder composerstatus <x> <y> <z>");
+                return Flow::Cancel;
+            };
+            let line = composer_status(host, *pos);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "projector" => {
+            let line = projector_command(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "projectoradjust" => {
+            let line = projector_adjust(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "projectorstatus" => {
+            let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+                feedback(host, "usage: /rftoolsbuilder projectorstatus <x> <y> <z>");
+                return Flow::Cancel;
+            };
+            let line = projector_status(host, *pos);
             feedback(host, &line);
             Flow::Cancel
         }
@@ -4673,6 +4987,1033 @@ fn shield_status(host: &dyn Host, pos: [i32; 3]) -> String {
         hits: get(SH_SLOT_HITS).max(0) as u32,
         last_damage: get(SH_SLOT_LAST_DAMAGE) as f32 / 10.0,
     })
+}
+
+// ---------------------------------------------------------------------------
+// The scanner module blocks (slice 18)
+// ---------------------------------------------------------------------------
+
+fn is_scanner(host: &dyn Host, pos: [i32; 3]) -> bool {
+    is_of(host, pos, scanner_key())
+}
+
+fn is_composer(host: &dyn Host, pos: [i32; 3]) -> bool {
+    is_of(host, pos, composer_key())
+}
+
+fn is_shape_projector(host: &dyn Host, pos: [i32; 3]) -> bool {
+    is_of(host, pos, projector_key())
+}
+
+/// Write one named card slot into a saved compound (`<prefix>Item` + the card
+/// data compound under `<prefix>Data`), the Builder's `cardItem`/`cardData`
+/// pattern generalized to the scanner module's slots.
+fn put_named_slot(nbt: &mut Compound, prefix: &str, slot: Option<&(String, CardData)>) {
+    let item_key = format!("{prefix}Item");
+    let data_key = format!("{prefix}Data");
+    match slot {
+        Some((item, payload)) => {
+            nbt.insert(key!(item_key.as_str()), Tag::String(item.as_str().into()));
+            let mut fields = Compound::new();
+            put_card(&mut fields, payload.card);
+            put_selection(&mut fields, &payload.selection);
+            put_filter(&mut fields, &payload.filter);
+            put_children(&mut fields, &payload.children);
+            put_volume(&mut fields, &payload.volume);
+            nbt.insert(key!(data_key.as_str()), Tag::Compound(fields));
+        }
+        None => {
+            nbt.remove(&key!(item_key.as_str()));
+            nbt.remove(&key!(data_key.as_str()));
+        }
+    }
+}
+
+/// The named card slot a saved compound holds.
+fn named_slot(nbt: &Compound, prefix: &str) -> Option<(String, CardData)> {
+    let item_key = format!("{prefix}Item");
+    let data_key = format!("{prefix}Data");
+    let item = string(nbt, &item_key)?;
+    let Some(Tag::Compound(card)) = nbt.get(&key!(data_key.as_str())) else {
+        return None;
+    };
+    Some((
+        item,
+        CardData {
+            card: card_of(card),
+            selection: selection_of(card),
+            filter: filter_of(card),
+            children: children_of(card),
+            volume: volume_of(card),
+        },
+    ))
+}
+
+/// The stack the acting player holds in the selected slot, when it is a card.
+fn selected_card_stack(host: &dyn ServerHost, player: &PlayerRef) -> Option<ItemStack> {
+    let slot = player.selected_slot(host)?;
+    let held = player
+        .inventory_slots(host)?
+        .into_iter()
+        .find(|(at, _)| *at == u32::try_from(slot).unwrap_or(u32::MAX))?
+        .1;
+    (held.item().id(host) == CARD_ITEM).then_some(held)
+}
+
+/// Takes one card off the held stack once it was saved into a machine slot.
+fn consume_selected(host: &mut dyn ServerHost, player: &PlayerRef, stack: &ItemStack) -> bool {
+    let Some(slot) = player.selected_slot(host) else {
+        return false;
+    };
+    let remainder = if stack.count() > 1 {
+        let mut rest = stack.clone();
+        let _ = rest.set_count(stack.count() - 1);
+        Some(rest)
+    } else {
+        None
+    };
+    player
+        .set_inventory_slot(host, u32::try_from(slot).unwrap_or(u32::MAX), remainder)
+        .is_ok()
+}
+
+/// Gives a saved card back to a player (the `take_card` route).
+fn give_saved_card(
+    host: &mut dyn ServerHost,
+    player: &PlayerRef,
+    slot: &(String, CardData),
+) -> bool {
+    let Some(stack) = card_stack(&*host, slot) else {
+        return false;
+    };
+    player.give_stack(host, stack).is_ok()
+}
+
+/// Edits a block entity's saved compound and writes it back outside any
+/// transaction (the `install` route: a `replace_data` inside one is rolled
+/// back at this pin).
+fn edit_saved(host: &mut dyn ServerHost, pos: [i32; 3], edit: impl FnOnce(&mut Compound)) -> bool {
+    let Some(entity) = entity_at(host, pos) else {
+        return false;
+    };
+    let mut data = entity.data(&*host).unwrap_or_default();
+    edit(&mut data);
+    if entity.replace_data(host, data).is_err() {
+        return false;
+    }
+    let _ = entity.set_changed(host);
+    true
+}
+
+/// How many cells a held card projects (`FormulaScan`/`FormulaComposition`
+/// counts; a plain shape counts its bounded formula cells).
+fn card_cells(data: &CardData) -> u64 {
+    match data.card.shape {
+        Shape::Composition => runtime::composition_cells_at(&data.children, data.card.offset).len(),
+        Shape::Scan => runtime::scan_cells_at(&data.volume, data.card.offset).len(),
+        _ => data.card.count(1_000_000).0,
+    }
+}
+
+// --- the scanner -------------------------------------------------------------
+
+/// One x-slice of the scan walk (`progressScan`): the `dimY * dimZ` cells at
+/// cursor x, non-empty ones appended relative to the scan centre. The jar
+/// stores palette indices with 0 for empty/filtered cells; this package's
+/// scan cards store only the non-empty cells (slice 13), and the scanner's
+/// FILTER slot item is not carried, so no cell is filter-rejected here.
+fn scan_slice(
+    host: &dyn Host,
+    level: LevelRef,
+    centre: [i32; 3],
+    tl: [i32; 3],
+    dim: [i32; 3],
+    x: i32,
+    cells: &mut Vec<runtime::ScanCell>,
+) {
+    for y in tl[1]..tl[1] + dim[1] {
+        for z in tl[2]..tl[2] + dim[2] {
+            let cell = [x, y, z];
+            let Some(block) = level.block(host, cell) else {
+                continue;
+            };
+            let id = block.id(host);
+            if id == "minecraft:air" || id == "minecraft:cave_air" || id == "minecraft:void_air" {
+                continue;
+            }
+            cells.push(runtime::ScanCell {
+                relative: [
+                    cell[0] - centre[0],
+                    cell[1] - centre[1],
+                    cell[2] - centre[2],
+                ],
+                block: id,
+            });
+        }
+    }
+}
+
+/// One scanner tick (`ScannerTileEntity.tickServer`): start a scan when an
+/// IN card is present and none runs, walk x-slices within the surface budget,
+/// and stamp the OUT card when the walk ends.
+fn scanner_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+    let pos = event.pos;
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let input = named_slot(&event.entity.nbt, SCAN_IN);
+    let mut dim = ints(&event.entity.nbt, K_SCAN_DIM);
+    let mut offset = ints(&event.entity.nbt, K_SCAN_OFFSET);
+    let mut cursor = match event.entity.nbt.get(&key!(K_SCAN_X)) {
+        Some(Tag::Int(value)) => Some(*value),
+        _ => None,
+    };
+    let mut done = matches!(event.entity.nbt.get(&key!(K_SCAN_DONE)), Some(Tag::Byte(1)));
+    let mut cells = volume_of(&event.entity.nbt);
+    let mut changed = false;
+
+    if !done
+        && cursor.is_none()
+        && let Some((_, data)) = &input
+    {
+        dim = Some(scanner_clamp_dimension(data.card.dimension));
+        offset = Some(scanner_clamp_offset(data.card.offset));
+        cells.clear();
+        let centre = [
+            pos[0] + offset.unwrap()[0],
+            pos[1] + offset.unwrap()[1],
+            pos[2] + offset.unwrap()[2],
+        ];
+        cursor = Some(centre[0] - dim.unwrap()[0] / 2);
+        changed = true;
+    }
+    if let (Some(dim_), Some(offset_), Some(x0)) = (dim, offset, cursor)
+        && !done
+    {
+        let centre = [
+            pos[0] + offset_[0],
+            pos[1] + offset_[1],
+            pos[2] + offset_[2],
+        ];
+        let tl = [
+            centre[0] - dim_[0] / 2,
+            centre[1] - dim_[1] / 2,
+            centre[2] - dim_[2] / 2,
+        ];
+        let mut x = x0;
+        let mut budget = SCANNER_SURFACE_PER_TICK;
+        while x < tl[0] + dim_[0] && budget > 0 {
+            scan_slice(host, level, centre, tl, dim_, x, &mut cells);
+            budget -= dim_[1].saturating_mul(dim_[2]);
+            x += 1;
+            changed = true;
+        }
+        cursor = Some(x);
+        if x >= tl[0] + dim_[0] {
+            done = true;
+            // `stopScanArea` + `updateScanCard`: stamp the OUT stack with the
+            // scan shape, dimension, offset and the captured volume. The jar
+            // only stamps a stack the player placed in OUT (and a private
+            // render stack); this package creates the output card when OUT is
+            // empty so the command flow can take it (recorded deviation).
+            let mut out = named_slot(&event.entity.nbt, SCAN_OUT).unwrap_or_default();
+            if out.0.is_empty() {
+                out.0 = CARD_ITEM.to_owned();
+            }
+            out.1.card.shape = Shape::Scan;
+            out.1.card.solid = true;
+            out.1.card.dimension = dim_;
+            out.1.card.offset = offset_;
+            out.1.volume = cells.clone();
+            put_named_slot(&mut event.entity.nbt, SCAN_OUT, Some(&out));
+        }
+    }
+
+    if changed {
+        match dim {
+            Some(dim_) => put_ints(&mut event.entity.nbt, K_SCAN_DIM, dim_),
+            None => {
+                event.entity.nbt.remove(&key!(K_SCAN_DIM));
+            }
+        }
+        match offset {
+            Some(offset_) => put_ints(&mut event.entity.nbt, K_SCAN_OFFSET, offset_),
+            None => {
+                event.entity.nbt.remove(&key!(K_SCAN_OFFSET));
+            }
+        }
+        match cursor {
+            Some(x) => event.entity.nbt.insert(key!(K_SCAN_X), Tag::Int(x)),
+            None => event.entity.nbt.remove(&key!(K_SCAN_X)),
+        };
+        event
+            .entity
+            .nbt
+            .insert(key!(K_SCAN_DONE), Tag::Byte(i8::from(done)));
+        if cells.is_empty() {
+            event.entity.nbt.remove(&key!(K_VOLUME));
+        } else {
+            put_volume(&mut event.entity.nbt, &cells);
+        }
+        *event.reply = mod_api::BlockEntityTickReply::Changed;
+    }
+    // Mirror the saved slots into the container the jar declares (FILTER and
+    // MODIFIER stay empty: their items are not carried).
+    let output = named_slot(&event.entity.nbt, SCAN_OUT);
+    let want = vec![
+        input.as_ref().and_then(|slot| card_stack(&*host, slot)),
+        output.as_ref().and_then(|slot| card_stack(&*host, slot)),
+        None,
+        None,
+    ];
+    if event.entity.items != want {
+        event.entity.items = want;
+        *event.reply = mod_api::BlockEntityTickReply::Changed;
+    }
+}
+
+/// `/rftoolsbuilder scanner <pos> load|unload|out|take`.
+fn scanner_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return "usage: /rftoolsbuilder scanner <x> <y> <z> <load|unload|out|take>".to_owned();
+    };
+    let Some(CommandArgumentValue::String(mode)) = event.command.argument("mode") else {
+        return "usage: /rftoolsbuilder scanner <x> <y> <z> <load|unload|out|take>".to_owned();
+    };
+    let pos = *pos;
+    if !is_scanner(host, pos) {
+        return "not a scanner".to_owned();
+    }
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(&*host))
+        .unwrap_or_default();
+    match mode.as_str() {
+        "load" | "out" => {
+            let prefix = if mode == "load" { SCAN_IN } else { SCAN_OUT };
+            let what = if mode == "load" { "input" } else { "output" };
+            if named_slot(&saved, prefix).is_some() {
+                return format!("the scanner already holds an {what} card");
+            }
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can load a scanner".to_owned();
+            };
+            let player = *player;
+            let Some(stack) = selected_card_stack(host, &player) else {
+                return "Hold a shape card in your main hand".to_owned();
+            };
+            let data = CardData::read(&stack);
+            let card = data.card;
+            let loaded = edit_saved(host, pos, |nbt| {
+                put_named_slot(nbt, prefix, Some(&(CARD_ITEM.to_owned(), data.clone())));
+                if prefix == SCAN_IN {
+                    // A new input card starts a new scan (`handleSlotUpdate`
+                    // refresh): the walk state goes with the old card.
+                    nbt.remove(&key!(K_SCAN_DIM));
+                    nbt.remove(&key!(K_SCAN_OFFSET));
+                    nbt.remove(&key!(K_SCAN_X));
+                    nbt.remove(&key!(K_SCAN_DONE));
+                    nbt.remove(&key!(K_VOLUME));
+                }
+            });
+            if !loaded || !consume_selected(host, &player, &stack) {
+                return "the card could not be put in the scanner".to_owned();
+            }
+            format!(
+                "Scanner {what} card loaded: {} {}x{}x{} offset {} {} {}",
+                card.shape.description(),
+                card.dimension[0],
+                card.dimension[1],
+                card.dimension[2],
+                card.offset[0],
+                card.offset[1],
+                card.offset[2]
+            )
+        }
+        "unload" => {
+            let Some(slot) = named_slot(&saved, SCAN_IN) else {
+                return "no input card in the scanner".to_owned();
+            };
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can unload a scanner".to_owned();
+            };
+            let player = *player;
+            if !edit_saved(host, pos, |nbt| {
+                put_named_slot(nbt, SCAN_IN, None);
+                nbt.remove(&key!(K_SCAN_DIM));
+                nbt.remove(&key!(K_SCAN_OFFSET));
+                nbt.remove(&key!(K_SCAN_X));
+                nbt.remove(&key!(K_SCAN_DONE));
+                nbt.remove(&key!(K_VOLUME));
+            }) {
+                return "the input card could not be taken out".to_owned();
+            }
+            if !give_saved_card(host, &player, &slot) {
+                // The card stays in the scanner rather than vanishing.
+                let _ = edit_saved(host, pos, |nbt| {
+                    put_named_slot(nbt, SCAN_IN, Some(&slot));
+                });
+                return "the input card could not be given back".to_owned();
+            }
+            "Scanner input card taken".to_owned()
+        }
+        "take" => {
+            let Some(slot) = named_slot(&saved, SCAN_OUT) else {
+                return "no output card in the scanner".to_owned();
+            };
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can take from a scanner".to_owned();
+            };
+            let player = *player;
+            if !edit_saved(host, pos, |nbt| put_named_slot(nbt, SCAN_OUT, None)) {
+                return "the output card could not be taken out".to_owned();
+            }
+            if !give_saved_card(host, &player, &slot) {
+                let _ = edit_saved(host, pos, |nbt| {
+                    put_named_slot(nbt, SCAN_OUT, Some(&slot));
+                });
+                return "the output card could not be given back".to_owned();
+            }
+            format!("Scanner output card taken: {} cells", slot.1.volume.len())
+        }
+        _ => "usage: /rftoolsbuilder scanner <x> <y> <z> <load|unload|out|take>".to_owned(),
+    }
+}
+
+/// `/rftoolsbuilder scannerstatus <pos>`.
+fn scanner_status(host: &dyn Host, pos: [i32; 3]) -> String {
+    if !is_scanner(host, pos) {
+        return "not a scanner".to_owned();
+    }
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(host))
+        .unwrap_or_default();
+    let Some((_, input)) = named_slot(&saved, SCAN_IN) else {
+        return format!("Scanner at {} {} {}: no input card", pos[0], pos[1], pos[2]);
+    };
+    let dimension =
+        ints(&saved, K_SCAN_DIM).unwrap_or_else(|| scanner_clamp_dimension(input.card.dimension));
+    let offset =
+        ints(&saved, K_SCAN_OFFSET).unwrap_or_else(|| scanner_clamp_offset(input.card.offset));
+    let done = matches!(saved.get(&key!(K_SCAN_DONE)), Some(Tag::Byte(1)));
+    let cursor = match saved.get(&key!(K_SCAN_X)) {
+        Some(Tag::Int(value)) => Some(*value),
+        _ => None,
+    };
+    let progress = if done {
+        100
+    } else {
+        let tl_x = pos[0] + offset[0] - dimension[0] / 2;
+        scanner_progress(cursor, tl_x, dimension[0])
+    };
+    scanner_line(
+        pos,
+        dimension,
+        offset,
+        progress,
+        volume_of(&saved).len() as u64,
+        done,
+        named_slot(&saved, SCAN_OUT).is_some(),
+    )
+}
+
+// --- the composer ------------------------------------------------------------
+
+/// One tab's saved modifier (`ComposerTileEntity.modifiers[slot]`).
+#[derive(Clone, Copy, Debug)]
+struct CompMod {
+    operation: ShapeOperation,
+    modifier: runtime::Modifier,
+}
+
+impl Default for CompMod {
+    fn default() -> Self {
+        Self {
+            operation: ShapeOperation::Union,
+            modifier: runtime::Modifier::default(),
+        }
+    }
+}
+
+/// The nine tab modifiers a saved compound holds (`ops` list, jar keys).
+fn comp_mods(nbt: &Compound) -> [CompMod; COMPOSER_TABS] {
+    let mut mods = [CompMod::default(); COMPOSER_TABS];
+    let Some(Tag::Compound(ops)) = nbt.get(&key!(K_COMP_OPS)) else {
+        return mods;
+    };
+    for (index, slot) in mods.iter_mut().enumerate() {
+        let Some(Tag::Compound(entry)) = ops.get(&key!(index.to_string().as_str())) else {
+            continue;
+        };
+        *slot = CompMod {
+            operation: string(entry, K_MOD_OP)
+                .and_then(|op| ShapeOperation::parse(&op))
+                .unwrap_or_default(),
+            modifier: runtime::Modifier {
+                rotation: string(entry, K_MOD_ROT)
+                    .and_then(|code| runtime::Rotation::parse(&code))
+                    .unwrap_or_default(),
+                flip_y: matches!(entry.get(&key!(K_MOD_FLIP_Y)), Some(Tag::Byte(1))),
+            },
+        };
+    }
+    mods
+}
+
+/// Write the tab modifiers into a saved compound.
+fn put_comp_mods(nbt: &mut Compound, mods: &[CompMod]) {
+    let mut ops = Compound::new();
+    for (index, slot) in mods.iter().enumerate() {
+        let mut entry = Compound::new();
+        entry.insert(key!(K_MOD_OP), Tag::String(slot.operation.id().into()));
+        entry.insert(
+            key!(K_MOD_ROT),
+            Tag::String(slot.modifier.rotation.id().into()),
+        );
+        entry.insert(
+            key!(K_MOD_FLIP_Y),
+            Tag::Byte(i8::from(slot.modifier.flip_y)),
+        );
+        ops.insert(key!(index.to_string().as_str()), Tag::Compound(entry));
+    }
+    nbt.insert(key!(K_COMP_OPS), Tag::Compound(ops));
+}
+
+/// The composer inputs its tabs hold, in slot order.
+fn composer_inputs(nbt: &Compound) -> Vec<Option<ComposerInput>> {
+    let mods = comp_mods(nbt);
+    (1..=COMPOSER_TABS)
+        .map(|tab| {
+            named_slot(nbt, &format!("{COMP_TAB}{tab}")).map(|(_, data)| ComposerInput {
+                card: data.card,
+                operation: mods[tab - 1].operation,
+                modifier: mods[tab - 1].modifier,
+            })
+        })
+        .collect()
+}
+
+/// One composer tick (`ComposerTileEntity.tickServer`): when the output card
+/// is present, rewrite its children from the tabs (`updateOutput` runs when
+/// the composer is dirty; here the comparison is the dirtiness).
+fn composer_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+    let mut changed = false;
+    if let Some(mut out) = named_slot(&event.entity.nbt, COMP_OUT) {
+        let children = composer_children(&composer_inputs(&event.entity.nbt));
+        if out.1.children != children {
+            out.1.card.shape = Shape::Composition;
+            out.1.card.solid = true;
+            out.1.children = children;
+            put_named_slot(&mut event.entity.nbt, COMP_OUT, Some(&out));
+            changed = true;
+        }
+    }
+    // Mirror OUT + tabs into the container (ghost slots stay empty).
+    let mut want: Vec<Option<ItemStack>> = Vec::with_capacity(19);
+    want.push(
+        named_slot(&event.entity.nbt, COMP_OUT)
+            .as_ref()
+            .and_then(|slot| card_stack(&*host, slot)),
+    );
+    for tab in 1..=COMPOSER_TABS {
+        want.push(
+            named_slot(&event.entity.nbt, &format!("{COMP_TAB}{tab}"))
+                .as_ref()
+                .and_then(|slot| card_stack(&*host, slot)),
+        );
+    }
+    want.resize(19, None);
+    if event.entity.items != want {
+        event.entity.items = want;
+        changed = true;
+    }
+    if changed {
+        *event.reply = mod_api::BlockEntityTickReply::Changed;
+    }
+}
+
+/// `/rftoolsbuilder composer <pos> load|unload|out|take [slot]`.
+fn composer_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let usage = "usage: /rftoolsbuilder composer <x> <y> <z> <load|unload|out|take> [slot]";
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::String(mode)) = event.command.argument("mode") else {
+        return usage.to_owned();
+    };
+    let pos = *pos;
+    if !is_composer(host, pos) {
+        return "not a composer".to_owned();
+    }
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(&*host))
+        .unwrap_or_default();
+    let tab_prefix = |slot: usize| format!("{COMP_TAB}{slot}");
+    let checked_slot = |event: &RunModCommandEvent<'_>| -> Option<usize> {
+        match event.command.argument("slot") {
+            Some(CommandArgumentValue::Integer(value))
+                if (1..=COMPOSER_TABS as i32).contains(value) =>
+            {
+                Some(*value as usize)
+            }
+            _ => None,
+        }
+    };
+    match mode.as_str() {
+        "load" => {
+            let Some(slot) = checked_slot(event) else {
+                return "usage: /rftoolsbuilder composer <x> <y> <z> load <slot 1-9>".to_owned();
+            };
+            if named_slot(&saved, &tab_prefix(slot)).is_some() {
+                return format!("composer tab {slot} already holds a card");
+            }
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can load a composer".to_owned();
+            };
+            let player = *player;
+            let Some(stack) = selected_card_stack(host, &player) else {
+                return "Hold a shape card in your main hand".to_owned();
+            };
+            let data = CardData::read(&stack);
+            let card = data.card;
+            let prefix = tab_prefix(slot);
+            if !edit_saved(host, pos, |nbt| {
+                put_named_slot(nbt, &prefix, Some(&(CARD_ITEM.to_owned(), data.clone())));
+            }) {
+                return "the card could not be put in the composer".to_owned();
+            }
+            if !consume_selected(host, &player, &stack) {
+                let _ = edit_saved(host, pos, |nbt| put_named_slot(nbt, &prefix, None));
+                return "the card could not be taken from your hand".to_owned();
+            }
+            format!(
+                "Composer tab {slot} loaded: {} {}x{}x{} offset {} {} {}",
+                card.shape.description(),
+                card.dimension[0],
+                card.dimension[1],
+                card.dimension[2],
+                card.offset[0],
+                card.offset[1],
+                card.offset[2]
+            )
+        }
+        "unload" => {
+            let Some(slot) = checked_slot(event) else {
+                return "usage: /rftoolsbuilder composer <x> <y> <z> unload <slot 1-9>".to_owned();
+            };
+            let Some(saved_slot) = named_slot(&saved, &tab_prefix(slot)) else {
+                return format!("composer tab {slot} is empty");
+            };
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can unload a composer".to_owned();
+            };
+            let player = *player;
+            let prefix = tab_prefix(slot);
+            if !edit_saved(host, pos, |nbt| put_named_slot(nbt, &prefix, None)) {
+                return "the card could not be taken out".to_owned();
+            }
+            if !give_saved_card(host, &player, &saved_slot) {
+                let _ = edit_saved(host, pos, |nbt| {
+                    put_named_slot(nbt, &prefix, Some(&saved_slot));
+                });
+                return "the card could not be given back".to_owned();
+            }
+            format!("Composer tab {slot} unloaded")
+        }
+        "out" => {
+            if named_slot(&saved, COMP_OUT).is_some() {
+                return "the composer already holds an output card".to_owned();
+            }
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can load a composer".to_owned();
+            };
+            let player = *player;
+            let Some(stack) = selected_card_stack(host, &player) else {
+                return "Hold a shape card in your main hand".to_owned();
+            };
+            let data = CardData::read(&stack);
+            if !edit_saved(host, pos, |nbt| {
+                put_named_slot(nbt, COMP_OUT, Some(&(CARD_ITEM.to_owned(), data.clone())));
+            }) {
+                return "the card could not be put in the composer".to_owned();
+            }
+            if !consume_selected(host, &player, &stack) {
+                let _ = edit_saved(host, pos, |nbt| put_named_slot(nbt, COMP_OUT, None));
+                return "the card could not be taken from your hand".to_owned();
+            }
+            "Composer output card loaded".to_owned()
+        }
+        "take" => {
+            let Some(slot) = named_slot(&saved, COMP_OUT) else {
+                return "no output card in the composer".to_owned();
+            };
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can take from a composer".to_owned();
+            };
+            let player = *player;
+            if !edit_saved(host, pos, |nbt| put_named_slot(nbt, COMP_OUT, None)) {
+                return "the output card could not be taken out".to_owned();
+            }
+            if !give_saved_card(host, &player, &slot) {
+                let _ = edit_saved(host, pos, |nbt| {
+                    put_named_slot(nbt, COMP_OUT, Some(&slot));
+                });
+                return "the output card could not be given back".to_owned();
+            }
+            format!(
+                "Composer output card taken: {} children",
+                slot.1.children.len()
+            )
+        }
+        _ => usage.to_owned(),
+    }
+}
+
+/// `/rftoolsbuilder composerop <pos> <slot> <op> <rot> <flip>`: one tab's
+/// `ShapeModifier` (`PARAM_OPS`/`PARAM_ROTS`/`PARAM_FLIPS`).
+fn composer_op(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let usage = "usage: /rftoolsbuilder composerop <x> <y> <z> <slot> <union|subtract|intersect> <none|x|y|z> <true|false>";
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::Integer(slot)) = event.command.argument("slot") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::String(op)) = event.command.argument("op") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::String(rot)) = event.command.argument("rot") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::String(flip)) = event.command.argument("flip") else {
+        return usage.to_owned();
+    };
+    if !(1..=COMPOSER_TABS as i32).contains(slot) {
+        return usage.to_owned();
+    }
+    let pos = *pos;
+    if !is_composer(host, pos) {
+        return "not a composer".to_owned();
+    }
+    let Some(operation) = ShapeOperation::parse(op) else {
+        return format!("unknown composition operation '{op}'");
+    };
+    let Some(rotation) = runtime::Rotation::parse(rot) else {
+        return format!("unknown rotation '{rot}'");
+    };
+    let flip_y = match flip.as_str() {
+        "true" => true,
+        "false" => false,
+        _ => return usage.to_owned(),
+    };
+    let slot = *slot as usize;
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(&*host))
+        .unwrap_or_default();
+    let mut mods = comp_mods(&saved);
+    mods[slot - 1] = CompMod {
+        operation,
+        modifier: runtime::Modifier { rotation, flip_y },
+    };
+    if !edit_saved(host, pos, |nbt| put_comp_mods(nbt, &mods)) {
+        return "the modifier could not be saved".to_owned();
+    }
+    format!(
+        "Composer tab {slot}: {} {} flipY {}",
+        operation.id(),
+        rotation.id(),
+        flip_y
+    )
+}
+
+/// `/rftoolsbuilder composerstatus <pos>`.
+fn composer_status(host: &dyn Host, pos: [i32; 3]) -> String {
+    if !is_composer(host, pos) {
+        return "not a composer".to_owned();
+    }
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(host))
+        .unwrap_or_default();
+    let children = composer_inputs(&saved)
+        .into_iter()
+        .filter(|input| input.is_some())
+        .count();
+    let cells = named_slot(&saved, COMP_OUT)
+        .map(|(_, out)| runtime::composition_cells_at(&out.children, out.card.offset).len());
+    composer_line(pos, children, cells)
+}
+
+// --- the projector -----------------------------------------------------------
+
+/// The projector's saved state, in the integer units its opcodes speak.
+#[derive(Clone, Copy, Debug)]
+struct ProjState {
+    active: bool,
+    projecting: bool,
+    offset: i32,
+    offset_dest: i32,
+    scale: i32,
+    scale_dest: i32,
+    angle: i32,
+    angle_dest: i32,
+}
+
+fn proj_state(nbt: &Compound) -> ProjState {
+    let int = |key: &str, default: i32| match nbt.get(&key!(key)) {
+        Some(Tag::Int(value)) => *value,
+        _ => default,
+    };
+    ProjState {
+        // The constructor defaults `active` on; an absent field is that default.
+        active: !matches!(nbt.get(&key!(K_PROJ_ACTIVE)), Some(Tag::Byte(0))),
+        projecting: matches!(nbt.get(&key!(K_PROJ_PROJECTING)), Some(Tag::Byte(1))),
+        offset: int(K_PROJ_OFFSET, PROJECTOR_DEFAULT_OFFSET_INT),
+        offset_dest: int(K_PROJ_OFFSET_DEST, PROJECTOR_DEFAULT_OFFSET_INT),
+        scale: int(K_PROJ_SCALE, PROJECTOR_DEFAULT_SCALE_INT),
+        scale_dest: int(K_PROJ_SCALE_DEST, PROJECTOR_DEFAULT_SCALE_INT),
+        angle: int(K_PROJ_ANGLE, 0),
+        angle_dest: int(K_PROJ_ANGLE_DEST, 0),
+    }
+}
+
+fn put_proj_state(nbt: &mut Compound, state: &ProjState) {
+    nbt.insert(key!(K_PROJ_ACTIVE), Tag::Byte(i8::from(state.active)));
+    nbt.insert(
+        key!(K_PROJ_PROJECTING),
+        Tag::Byte(i8::from(state.projecting)),
+    );
+    nbt.insert(key!(K_PROJ_OFFSET), Tag::Int(state.offset));
+    nbt.insert(key!(K_PROJ_OFFSET_DEST), Tag::Int(state.offset_dest));
+    nbt.insert(key!(K_PROJ_SCALE), Tag::Int(state.scale));
+    nbt.insert(key!(K_PROJ_SCALE_DEST), Tag::Int(state.scale_dest));
+    nbt.insert(key!(K_PROJ_ANGLE), Tag::Int(state.angle));
+    nbt.insert(key!(K_PROJ_ANGLE_DEST), Tag::Int(state.angle_dest));
+}
+
+/// One projector tick (`tickServer`): the redstone operations are not carried
+/// (the command sets `active` and the destinations directly), `updateProjecting`
+/// recomputes the flag, and the OFFSET/SCALE/ROT destinations step one integer
+/// unit per tick toward their targets.
+fn projector_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
+    let pos = event.pos;
+    let card = saved_card(&event.entity.nbt);
+    let mut state = proj_state(&event.entity.nbt);
+    let stepped = ProjState {
+        active: state.active,
+        projecting: state.active && card.is_some(),
+        offset: projector_step(state.offset, state.offset_dest),
+        offset_dest: state.offset_dest,
+        scale: projector_step(state.scale, state.scale_dest),
+        scale_dest: state.scale_dest,
+        angle: projector_step(state.angle, state.angle_dest),
+        angle_dest: state.angle_dest,
+    };
+    let changed = stepped.offset != state.offset
+        || stepped.scale != state.scale
+        || stepped.angle != state.angle
+        || stepped.projecting != state.projecting;
+    state = stepped;
+    if changed {
+        put_proj_state(&mut event.entity.nbt, &state);
+        *event.reply = mod_api::BlockEntityTickReply::Changed;
+        hud_sync(host, pos);
+    }
+    let want = vec![card.as_ref().and_then(|slot| card_stack(&*host, slot))];
+    if event.entity.items != want {
+        event.entity.items = want;
+        *event.reply = mod_api::BlockEntityTickReply::Changed;
+    }
+}
+
+/// The client's copy of a projector: its card and projection fields, so
+/// `block_entity_submit` draws what the server saved (`saveClientDataToNBT`).
+fn projector_update_tag(nbt: &Compound) -> Compound {
+    let mut tag = Compound::new();
+    if let Some((item, data)) = saved_card(nbt) {
+        write_saved_card(&mut tag, Some((&item, &data)));
+    }
+    put_proj_state(&mut tag, &proj_state(nbt));
+    tag
+}
+
+/// `ProjectorRenderer.render`: the held shape's cells drawn above the block.
+/// The jar draws shape planes (block models only with `renderBlockModels`,
+/// default off) through its networked `ShapeRenderer`; this package draws
+/// each scan cell's block model under the pose (recorded simplification:
+/// scanline, grayscale, sound and auto-rotate are not carried, and formula
+/// shapes draw no planes here — only scan volumes carry block ids).
+fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    if !matches!(
+        event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
+        Some(Tag::Byte(1))
+    ) {
+        return;
+    }
+    let Some((_, data)) = saved_card(&event.entity.nbt) else {
+        return;
+    };
+    if data.card.shape != Shape::Scan {
+        return;
+    }
+    let state = proj_state(&event.entity.nbt);
+    let scale = projector_scale_of_int(state.scale);
+    let lift = 1.0 + state.offset as f32 / 20.0;
+    event.draw.push();
+    event.draw.translate([0.5, lift, 0.5]);
+    if state.angle != 0 {
+        event
+            .draw
+            .rotate_about([0.0, 1.0, 0.0], state.angle as f32, [0.0, 0.0, 0.0]);
+    }
+    event.draw.scale([scale, scale, scale]);
+    // Full-bright light: the submit pose carries no light of its own here, and
+    // unlit models read as a black cube (measured on the first screenshot).
+    event.draw.set_light(0x00f0_00f0);
+    for cell in data.volume.iter().take(PROJECTOR_MAX_DRAW_CELLS) {
+        let Some(key) = host.block_key(&cell.block) else {
+            continue;
+        };
+        event.draw.push();
+        event.draw.translate([
+            cell.relative[0] as f32,
+            cell.relative[1] as f32,
+            cell.relative[2] as f32,
+        ]);
+        let _ = event.draw.block(key, &[]);
+        event.draw.pop();
+    }
+    event.draw.pop();
+}
+
+/// `/rftoolsbuilder projector <pos> load|unload|on|off`.
+fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let usage = "usage: /rftoolsbuilder projector <x> <y> <z> <load|unload|on|off>";
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::String(mode)) = event.command.argument("mode") else {
+        return usage.to_owned();
+    };
+    let pos = *pos;
+    if !is_shape_projector(host, pos) {
+        return "not a projector".to_owned();
+    }
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(&*host))
+        .unwrap_or_default();
+    match mode.as_str() {
+        "load" => {
+            if saved_card(&saved).is_some() {
+                return "the projector already holds a shape card".to_owned();
+            }
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can load a projector".to_owned();
+            };
+            let player = *player;
+            let Some(stack) = selected_card_stack(host, &player) else {
+                return "Hold a shape card in your main hand".to_owned();
+            };
+            let data = CardData::read(&stack);
+            if !edit_saved(host, pos, |nbt| {
+                write_saved_card(nbt, Some((CARD_ITEM, &data)));
+            }) {
+                return "the card could not be put in the projector".to_owned();
+            }
+            if !consume_selected(host, &player, &stack) {
+                let _ = edit_saved(host, pos, |nbt| write_saved_card(nbt, None));
+                return "the card could not be taken from your hand".to_owned();
+            }
+            format!("Projector card loaded: {} cells", card_cells(&data))
+        }
+        "unload" => {
+            let Some(slot) = saved_card(&saved) else {
+                return "no shape card in the projector".to_owned();
+            };
+            let CommandSource::Player { player, .. } = &event.source else {
+                return "only a player can unload a projector".to_owned();
+            };
+            let player = *player;
+            if !edit_saved(host, pos, |nbt| write_saved_card(nbt, None)) {
+                return "the card could not be taken out".to_owned();
+            }
+            if !give_saved_card(host, &player, &slot) {
+                let _ = edit_saved(host, pos, |nbt| {
+                    write_saved_card(nbt, Some((&slot.0, &slot.1)));
+                });
+                return "the card could not be given back".to_owned();
+            }
+            "Projector card taken".to_owned()
+        }
+        "on" | "off" => {
+            let active = mode == "on";
+            if !edit_saved(host, pos, |nbt| {
+                let mut state = proj_state(nbt);
+                state.active = active;
+                put_proj_state(nbt, &state);
+            }) {
+                return "the projector state could not be saved".to_owned();
+            }
+            hud_sync(host, pos);
+            format!("Projector {}", if active { "on" } else { "off" })
+        }
+        _ => usage.to_owned(),
+    }
+}
+
+/// `/rftoolsbuilder projectoradjust <pos> <offset|scale|angle> <value>`: set
+/// one opcode destination; the tick steps toward it (`handleOpcode`).
+fn projector_adjust(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let usage = "usage: /rftoolsbuilder projectoradjust <x> <y> <z> <offset|scale|angle> <value>";
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::String(what)) = event.command.argument("what") else {
+        return usage.to_owned();
+    };
+    let Some(CommandArgumentValue::Integer(value)) = event.command.argument("value") else {
+        return usage.to_owned();
+    };
+    let pos = *pos;
+    if !is_shape_projector(host, pos) {
+        return "not a projector".to_owned();
+    }
+    let value = *value;
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(&*host))
+        .unwrap_or_default();
+    let mut state = proj_state(&saved);
+    match what.as_str() {
+        "offset" => state.offset_dest = value,
+        "scale" => state.scale_dest = value,
+        "angle" => state.angle_dest = value,
+        _ => return usage.to_owned(),
+    }
+    if !edit_saved(host, pos, |nbt| put_proj_state(nbt, &state)) {
+        return "the projector destination could not be saved".to_owned();
+    }
+    format!("Projector {what} destination {value}")
+}
+
+/// `/rftoolsbuilder projectorstatus <pos>`.
+fn projector_status(host: &dyn Host, pos: [i32; 3]) -> String {
+    if !is_shape_projector(host, pos) {
+        return "not a projector".to_owned();
+    }
+    let saved = entity_at(host, pos)
+        .and_then(|entity| entity.data(host))
+        .unwrap_or_default();
+    let state = proj_state(&saved);
+    let card = saved_card(&saved);
+    projector_line(
+        pos,
+        &ProjectorStatus {
+            active: state.active,
+            projecting: state.active && card.is_some(),
+            cells: card.as_ref().map_or(0, |(_, data)| card_cells(data)),
+            offset_int: state.offset,
+            scale_int: state.scale,
+            angle_int: state.angle,
+        },
+    )
 }
 
 #[cfg(test)]

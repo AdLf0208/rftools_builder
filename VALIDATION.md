@@ -1,4 +1,4 @@
-# Validation record — `rftoolsbuilder` 0.2.15
+# Validation record — `rftoolsbuilder` 0.2.18
 
 What was run, on which file, and the exact line it printed. Every log named
 here lives in `ports/_shared/evidence/rftoolsbuilder/` unless it says otherwise.
@@ -14,17 +14,42 @@ stop forwarding); `--step e2e` was run locally through the slot runner.
 
 ```
 ports/rftoolsbuilder/rftoolsbuilder.hmod
-  version 0.2.15     142335 bytes
-  sha256  b58d3df54b42a3cb9f88911dc31a29dfe536a150477bc91d666fd26bc4cfee4d
-  [native] game 26.3 · horizon 0a875da91dbb0fdcb7ba8c42c11341aa229af51a · mixins e59da9094f0c2fdda6c627fe9eff22dec6a906f0
-  72 entries, no packed Cargo.lock
+  version 0.2.18     174244 bytes
+  sha256  d0f1df7ecbf812115560042b59ef4cbc19605c04aaed5bc28845c2cabb02c1f8
+  [native] game 26.3 · horizon 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be · mixins e59da9094f0c2fdda6c627fe9eff22dec6a906f0
+  96 entries, no packed Cargo.lock
 ```
 
 `verify-sdk-package.py rftoolsbuilder` → **1/1** (`package matches the tree`,
-R9 clean, 72 entries, no packed `Cargo.lock`, `tests 106 passed`, clippy 0
+R9 clean, 96 entries, no packed `Cargo.lock`, `tests 120 passed`, clippy 0
 warnings, skills gate PASS).
 
-## 0.2.15 (current)
+## 0.2.18 (current)
+
+The scanner-module blocks (slice 18, gap 6): the gate passed per part with no
+`blocked(<symbol>)` except the recorded not-carried surfaces (GUIs, redstone
+operations, FILTER/MODIFIER/GHOST slot items, world scan store, projector
+planes for formula shapes). In jar 7.0.8 the three blocks consume no FE (their
+config values are unreferenced); the Builder replay FE is exact (13500 and
+22500). Full record in `notes.md` slice 18.
+
+| # | command | exact result | log |
+|---|---|---|---|
+| 0 | `cargo test --offline`, six scanner-module tests first, before the implementation | 31 compile errors (`cannot find function projector_step` etc.), `TEST_EXIT:101` | `red-composer-blocks-compile.log` |
+| 1 | `cargo test --offline` | `running 120 tests` · `test result: ok. 120 passed; 0 failed` | `repin-11cd443/sdk-test.log` |
+| 2 | `cargo clippy --all-targets --offline -- -D warnings` | 0 warnings, `CLIPPY_EXIT:0` | `repin-11cd443/clippy.log` |
+| 3 | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `repin-11cd443/fmt.log` |
+| 4 | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files use 26.3 bare item/tag ingredients` | `recipe-guard-composer-green.log` |
+| 5 | `cargo horizon-mod check` (SDK gate) | 783 API items, `Made for 11cd443.`, `CHECK_EXIT:0` | `repin-11cd443/check.log` |
+| 6 | `rm -f Cargo.lock && cargo horizon-mod build` x2 | `CMP_IDENTICAL`, 174,244 B | `repin-11cd443/build.log`, `build2.log` |
+| 7 | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.18 (native-mod, format native-1/11cd4438f756aa5ed1fb90802dfde0cf7a9e38be/e59da9094f0c2fdda6c627fe9eff22dec6a906f0, for 26.3)`, `FILE_CHECK_EXIT:0` | `repin-11cd443/file-check-fits.log` |
+| 8 | `cargo horizon-mod fits … --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443  made for`, `FITS_PIN_EXIT:0` | same |
+| 9 | `cargo horizon-mod fits … --build 0b14f8acfd97fa2c750e42795249dcc981178ca4` | exit 1 (expected across the pin move), `FITS_OTHER_EXIT:1` | same |
+| 10 | `verify-sdk-package.py rftoolsbuilder` | **1/1 package(s) verified** (96 entries, runtime byte-identical `ba860aad3a46`) | — |
+| 11 | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-689b3c9eae02` | `../rftoolsbuilder-e2e/bundle-game-build-0218.log` |
+| 12 | package e2e + control + `SELFTEST=composer` + chunkload | `PASS` + `EXIT:0`; control and composer-selftest `EXIT:1`; chunkload `PASS` + `EXIT:0` | `../rftoolsbuilder-e2e/*.log` |
+
+## 0.2.15 (historical)
 
 The world-geometry gate passed with no `blocked(…)`: `hook:render_level_stage`,
 `method:WorldDrawContext::lines`, `type:WorldLine` and `DrawContext::quad` are

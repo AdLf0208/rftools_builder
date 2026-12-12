@@ -674,6 +674,198 @@ pub fn scan_line(at: [i32; 3], cells: u64, placed: u64, complete: bool) -> Strin
     }
 }
 
+/// `ScannerConfiguration.maxScannerDimension`: the widest box a scanned or
+/// composed child may name (`ShapeCardItem.clampDimension`'s limit when the
+/// scanner module asks).
+pub const SCANNER_MAX_DIMENSION: i32 = 512;
+/// `ScannerConfiguration.maxScannerOffset`: how far a scan/composition centre
+/// may sit from its machine (`clampOffset`'s limit).
+pub const SCANNER_MAX_OFFSET: i32 = 2048;
+/// `ScannerConfiguration.surfaceAreaPerTick`: the cell budget one scanner tick
+/// spends walking x-slices of the scan box.
+pub const SCANNER_SURFACE_PER_TICK: i32 = 262_144;
+/// `ComposerTileEntity.SLOT_COUNT`: the input card tabs, slots 1..=9 beside the
+/// output slot 0 (and the ghost slots 10..=18 this package leaves empty).
+pub const COMPOSER_TABS: usize = 9;
+/// `ProjectorTileEntity`'s default `verticalOffset` 0.2, as `getOffsetInt`
+/// reads it: round(0.2 * 20).
+pub const PROJECTOR_DEFAULT_OFFSET_INT: i32 = 4;
+/// The default `scale` 0.01 as `getScaleInt` reads it:
+/// round(20 * ln(1 + (0.01 - 0.001) / 0.1 * 147.4131)).
+pub const PROJECTOR_DEFAULT_SCALE_INT: i32 = 53;
+
+/// Clamp a dimension to `[0, SCANNER_MAX_DIMENSION]` per axis, the jar's
+/// `clampDimension(value, maxScannerDimension)`.
+#[must_use]
+pub fn scanner_clamp_dimension(dimension: [i32; 3]) -> [i32; 3] {
+    dimension.map(|value| value.clamp(0, SCANNER_MAX_DIMENSION))
+}
+
+/// Clamp an offset to `±SCANNER_MAX_OFFSET` per axis, the jar's
+/// `clampOffset(value, maxScannerOffset)`.
+#[must_use]
+pub fn scanner_clamp_offset(offset: [i32; 3]) -> [i32; 3] {
+    offset.map(|value| value.clamp(-SCANNER_MAX_OFFSET, SCANNER_MAX_OFFSET))
+}
+
+/// The scanner's progress readout (`ScannerTileEntity.getScanProgress`):
+/// -1 while no scan runs, else `(x - tl.x) * 100 / max(1, dimX)`.
+#[must_use]
+pub fn scanner_progress(cursor_x: Option<i32>, tl_x: i32, dim_x: i32) -> i32 {
+    cursor_x.map_or(-1, |x| (x - tl_x) * 100 / dim_x.max(1))
+}
+
+/// A byte-stable readout for a scanner block.
+#[must_use]
+pub fn scanner_line(
+    at: [i32; 3],
+    dimension: [i32; 3],
+    offset: [i32; 3],
+    progress: i32,
+    cells: u64,
+    done: bool,
+    has_output: bool,
+) -> String {
+    let [x, y, z] = at;
+    let [dx, dy, dz] = dimension;
+    let [ox, oy, oz] = offset;
+    let centre = [x + ox, y + oy, z + oz];
+    let base = format!(
+        "Scanner at {x} {y} {z}: dim {dx}x{dy}x{dz} offset {ox} {oy} {oz} \
+         centre {} {} {}, progress {progress}, {cells} cells",
+        centre[0], centre[1], centre[2]
+    );
+    if done {
+        format!(
+            "{base}, scan complete, {}",
+            if has_output {
+                "output card ready"
+            } else {
+                "no output card"
+            }
+        )
+    } else {
+        base
+    }
+}
+
+/// One composer input tab (`ComposerTileEntity.SLOT_TABS` + its `ShapeModifier`):
+/// the card in the tab and the modifier its slot applies to the copy the
+/// composer writes onto the output card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerInput {
+    /// The card standing in the tab.
+    pub card: Card,
+    /// How this child combines (`ShapeModifier.operation`).
+    pub operation: ShapeOperation,
+    /// The turn and mirror set into the child copy (`ShapeModifier`).
+    pub modifier: Modifier,
+}
+
+/// The children `ComposerTileEntity.updateOutput` writes onto the output card:
+/// slots 1..=9 in order, empty tabs skipped, each card copied with its slot's
+/// modifier set into it. The ghost material a ghost slot would stamp onto the
+/// child (`ShapeCardChild.ghostBlock`) is not carried.
+#[must_use]
+pub fn composer_children(inputs: &[Option<ComposerInput>]) -> Vec<CompositionChild> {
+    inputs
+        .iter()
+        .filter_map(|input| input.as_ref())
+        .map(|input| CompositionChild {
+            card: Card {
+                modifier: input.modifier,
+                ..input.card
+            },
+            operation: input.operation,
+        })
+        .collect()
+}
+
+/// A byte-stable readout for a composer block.
+#[must_use]
+pub fn composer_line(at: [i32; 3], children: usize, cells: Option<u64>) -> String {
+    let [x, y, z] = at;
+    match cells {
+        Some(cells) => format!("Composer at {x} {y} {z}: {children} children, {cells} cells"),
+        None => format!("Composer at {x} {y} {z}: {children} children, no output card"),
+    }
+}
+
+/// A projector's readout state (`ProjectorTileEntity`'s saved fields, in the
+/// integer units its GUI and redstone opcodes speak).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectorStatus {
+    /// `active`: projection switched on (the constructor defaults it on).
+    pub active: bool,
+    /// `projecting`: `active && card present` (`updateProjecting`).
+    pub projecting: bool,
+    /// Cells the held card projects.
+    pub cells: u64,
+    /// `getOffsetInt`: round(verticalOffset * 20).
+    pub offset_int: i32,
+    /// `getScaleInt`: the log-mapped scale slider.
+    pub scale_int: i32,
+    /// `getAngleInt`: round(angle).
+    pub angle_int: i32,
+}
+
+/// `getOffsetInt`: `Math.round(verticalOffset * 20.0f)`.
+#[must_use]
+pub fn projector_offset_int(vertical_offset: f32) -> i32 {
+    (vertical_offset * 20.0).round() as i32
+}
+
+/// `getScaleInt`: `round((float)(20 * log(1 + (scale - 0.001) / 0.1 * 147.4131)))`
+/// with the jar's float arithmetic.
+#[must_use]
+pub fn projector_scale_int(scale: f32) -> i32 {
+    (20.0 * (1.0 + (scale - 0.001) / 0.1 * 147.4131).ln()).round() as i32
+}
+
+/// `setScaleInt`'s inverse: the float scale an integer slider value names.
+#[must_use]
+pub fn projector_scale_of_int(scale_int: i32) -> f32 {
+    0.001 + 0.1 * ((scale_int as f32 / 20.0).exp() - 1.0) / 147.4131
+}
+
+/// One opcode step (`handleOpcode` OFFSET/ROT/SCALE): move one integer unit
+/// toward the destination value, holding still once reached. The jar compares
+/// in the doubles those ints came from (deadband 0.3, below one int unit), so
+/// an integer destination steps exactly like the jar's.
+#[must_use]
+pub fn projector_step(current: i32, destination: i32) -> i32 {
+    if current < destination {
+        current + 1
+    } else if current > destination {
+        current - 1
+    } else {
+        current
+    }
+}
+
+/// A byte-stable readout for a projector block.
+#[must_use]
+pub fn projector_line(at: [i32; 3], status: &ProjectorStatus) -> String {
+    let [x, y, z] = at;
+    let tail = format!(
+        "offset {}, scale {}, angle {}",
+        status.offset_int, status.scale_int, status.angle_int
+    );
+    if status.projecting {
+        format!(
+            "Projector at {x} {y} {z}: projecting {} cells, {tail}",
+            status.cells
+        )
+    } else if status.cells == 0 {
+        format!("Projector at {x} {y} {z}: idle, no shape card, {tail}")
+    } else {
+        format!(
+            "Projector at {x} {y} {z}: idle, {} cells held, {tail}",
+            status.cells
+        )
+    }
+}
+
 /// Why a card cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardError {
@@ -5227,5 +5419,150 @@ mod tests {
             );
             let _ = sx;
         }
+    }
+
+    // --- scanner / composer / projector blocks (0.2.18, gap 6) -------------
+
+    #[test]
+    fn the_scanner_clamps_to_the_jars_scanner_limits() {
+        // `ScannerConfiguration.maxScannerDimension` = 512, `maxScannerOffset` = 2048;
+        // `ShapeCardItem.clampDimension` clamps to [0, limit], `clampOffset` to ±limit.
+        assert_eq!(scanner_clamp_dimension([513, -5, 512]), [512, 0, 512]);
+        assert_eq!(scanner_clamp_dimension([3, 3, 3]), [3, 3, 3]);
+        assert_eq!(scanner_clamp_offset([2049, -2049, 6]), [2048, -2048, 6]);
+        assert_eq!(SCANNER_MAX_DIMENSION, 512);
+        assert_eq!(SCANNER_MAX_OFFSET, 2048);
+        assert_eq!(SCANNER_SURFACE_PER_TICK, 262_144);
+    }
+
+    #[test]
+    fn the_scanner_progress_is_the_jars_percent_and_minus_one_when_idle() {
+        // `ScannerTileEntity.getScanProgress`: progressBusy, -1 while no scan runs,
+        // else (x - tl.x) * 100 / max(1, dimX).
+        assert_eq!(scanner_progress(None, 10, 3), -1);
+        assert_eq!(scanner_progress(Some(10), 10, 3), 0);
+        assert_eq!(scanner_progress(Some(11), 10, 3), 33);
+        assert_eq!(scanner_progress(Some(13), 10, 3), 100);
+        assert_eq!(
+            scanner_progress(Some(10), 10, 0),
+            0,
+            "dimX 0 divides by max(1, dimX)"
+        );
+    }
+
+    fn composer_box(offset: [i32; 3]) -> Card {
+        Card {
+            shape: Shape::Box,
+            solid: true,
+            dimension: [3, 3, 3],
+            offset,
+            ..Card::default()
+        }
+    }
+
+    #[test]
+    fn the_composer_collects_nonempty_tabs_in_order_with_their_modifiers() {
+        // `ComposerTileEntity.updateOutput`: slots 1..=9 in order, empties skipped,
+        // each non-empty card copied with its slot's modifier set into it.
+        let inputs = [
+            Some(ComposerInput {
+                card: composer_box([0, 0, 0]),
+                operation: ShapeOperation::Union,
+                modifier: Modifier::default(),
+            }),
+            None,
+            Some(ComposerInput {
+                card: composer_box([2, 0, 0]),
+                operation: ShapeOperation::Subtract,
+                modifier: Modifier {
+                    rotation: Rotation::Y,
+                    flip_y: true,
+                },
+            }),
+        ];
+        let children = composer_children(&inputs);
+        assert_eq!(children.len(), 2, "the empty tab contributes no child");
+        assert_eq!(children[0].card.offset, [0, 0, 0]);
+        assert_eq!(children[0].operation, ShapeOperation::Union);
+        assert_eq!(children[1].card.offset, [2, 0, 0]);
+        assert_eq!(children[1].operation, ShapeOperation::Subtract);
+        assert_eq!(
+            children[1].card.modifier,
+            Modifier {
+                rotation: Rotation::Y,
+                flip_y: true,
+            },
+            "the slot modifier is set into the child card copy"
+        );
+        assert_eq!(composition_cells(&children).len(), 18, "27 - 9 shared face");
+    }
+
+    #[test]
+    fn the_projector_int_readouts_are_the_jars() {
+        // Defaults: verticalOffset 0.2f -> offsetInt round(0.2 * 20) = 4;
+        // scale 0.01f -> scaleInt round(20 * ln(1 + (0.01-0.001)/0.1 * 147.4131)) = 53.
+        assert_eq!(projector_offset_int(0.2), 4);
+        assert_eq!(projector_scale_int(0.01), 53);
+        assert_eq!(PROJECTOR_DEFAULT_OFFSET_INT, 4);
+        assert_eq!(PROJECTOR_DEFAULT_SCALE_INT, 53);
+        // The inverse mapping the GUI slider uses (`setScaleInt`): int 53 reads back ~0.01.
+        let back = projector_scale_of_int(53);
+        assert!((back - 0.01).abs() < 0.002, "scale of int 53 is {back}");
+        assert_eq!(projector_scale_int(back), 53, "the int mapping round-trips");
+    }
+
+    #[test]
+    fn a_projector_step_moves_one_int_toward_its_destination() {
+        // `handleOpcode` OFFSET/ROT/SCALE: one step of ±1 toward the destination
+        // value per tick, holding still once reached.
+        assert_eq!(projector_step(4, 10), 5);
+        assert_eq!(projector_step(10, 4), 9);
+        assert_eq!(projector_step(7, 7), 7);
+        assert_eq!(projector_step(53, 146), 54);
+    }
+
+    #[test]
+    fn the_three_machine_readouts_are_byte_stable() {
+        assert_eq!(
+            scanner_line([10, 101, 12], [3, 3, 3], [6, 2, 0], 100, 27, true, true),
+            "Scanner at 10 101 12: dim 3x3x3 offset 6 2 0 centre 16 103 12, \
+             progress 100, 27 cells, scan complete, output card ready"
+        );
+        assert_eq!(
+            composer_line([10, 101, 12], 2, Some(45)),
+            "Composer at 10 101 12: 2 children, 45 cells"
+        );
+        assert_eq!(
+            composer_line([10, 101, 12], 0, None),
+            "Composer at 10 101 12: 0 children, no output card"
+        );
+        assert_eq!(
+            projector_line(
+                [10, 101, 12],
+                &ProjectorStatus {
+                    active: true,
+                    projecting: true,
+                    cells: 27,
+                    offset_int: 4,
+                    scale_int: 53,
+                    angle_int: 0,
+                }
+            ),
+            "Projector at 10 101 12: projecting 27 cells, offset 4, scale 53, angle 0"
+        );
+        assert_eq!(
+            projector_line(
+                [10, 101, 12],
+                &ProjectorStatus {
+                    active: false,
+                    projecting: false,
+                    cells: 0,
+                    offset_int: 4,
+                    scale_int: 53,
+                    angle_int: 0,
+                }
+            ),
+            "Projector at 10 101 12: idle, no shape card, offset 4, scale 53, angle 0"
+        );
     }
 }

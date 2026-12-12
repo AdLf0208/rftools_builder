@@ -1,6 +1,6 @@
 id = "rftoolsbuilder"
 name = "RFTools Builder"
-version = "0.2.17"
+version = "0.2.18"
 description = """RFTools Builder for Horizon: the Builder block and its shape cards. A card carries a
 shape (box, sphere, cylinder, capped cylinder, prism, cone, top and bottom dome, torus, heart) or
 one of the quarry card types (normal, silk touch, fortune, and their clearing variants) or the void
@@ -37,7 +37,13 @@ status readout prints. The Builder GUI opens with /rftoolsbuilder gui <pos>: the
 slots, the energy bar and the restart button that starts the pass over; the jar's other GUI mode
 widgets name BuilderData modes this package does not carry, and the card screen's text fields and
 shape preview are not carried. The jar's GUI node selection, rotation, fake-player placement and the
-Back/Collect modes are not carried."""
+Back/Collect modes are not carried. The scanner module blocks are carried: the Scanner walks the box
+its input card names and stamps a scan card into its output slot, the Composer writes the union,
+subtract or intersect of its nine tab cards (each with its operation, rotation and flip) onto its
+output card, and the Projector holds a shape card and projects a scan card's cells as block models
+above itself, stepping its offset, scale and angle toward their destinations one unit a tick; a
+Builder replays the scanner's and composer's cards at its usual 500 FE a cell. In jar 7.0.8 the
+three blocks hold no FE buffer (their config values are unreferenced), so they consume none."""
 authors = ["McJty"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside data/ and assets/. The id is the resource namespace and the only identity: Cargo's

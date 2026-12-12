@@ -1891,7 +1891,11 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
    reads the world cell by cell — and `CARD_VOID`. **CARD_VOID carried 2026-11-24**
   (slice 4, 0.2.4: the seventh card type, the 0.5 factor and the `"    Void mode"`
   HUD string read from the jar; its deliberate replacement-block difference is in
-  the slice-4 section). Chunk loading stays as gap 12.
+  the slice-4 section). Chunk loading stays as gap 12. **The resource scan
+  (`ShapeHandler`/`scanId`) is carried as a surface since slice 18:** the
+  scanner block captures a volume onto a card (the port's scan-card component
+  instead of the jar's world `ScanDataManager`); the quarry path still reads
+  the world cell by cell, as it did before.
 3. ~~**The movers**, their controls and the vehicle builder (`modules/mover`).~~
    **Carried 2026-11-24** (slice 10, 0.2.10): the controller's 1000 FE-per-move,
    `floor(distance)` ticks and interpolated per-tick entity writes, card
@@ -1914,8 +1918,17 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
    entity transport, the support-status rule, and `/chamber`, `/chambercharge`,
    `/chamberstatus`. The GUI node selection, `RotateMode` and fake-player
    placement stay out of scope (the slice-12 section records the differences).
-6. **Composer, projector and scanner**, hence `SHAPE_COMPOSITION` and
-   `SHAPE_SCAN` shapes (`modules/scanner`).
+6. ~~**Composer, projector and scanner**, hence `SHAPE_COMPOSITION` and
+   `SHAPE_SCAN` shapes (`modules/scanner`).~~ **Carried 2026-12-12** (slice 18,
+   0.2.18): the three blocks as block entities — the scanner walks the box its
+   input card names and stamps a scan card, the composer writes its nine tabs'
+   union/subtract/intersect onto its output card, and the projector holds a
+   card and submits a scan card's block models above itself — with
+   `/scanner`, `/composer`, `/projector` and their status/adjust commands. The
+   jar's GUI selections, redstone operations, ghost/filter/modifier slot
+   items, world `ScanDataManager` and plane rendering stay out (the slice-18
+   section records each deviation). Slice 13's command-authored composition
+   and scan cards are unchanged and still replay through the Builder.
 7. **The GUI** and the mod's own networking (`client/Gui*`, `network/*`). **Container half
    carried 2026-12-12** (slice 17, 0.2.17): the Builder menu (card/filter slots, energy bar,
    restart button) via `/rftoolsbuilder gui <pos>`. What remains is blocked per part in the
@@ -2013,12 +2026,38 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 ## Publishing
 
 MIT, rank 0. The current artifact is `ports/rftoolsbuilder/rftoolsbuilder.hmod`
-(**150,625 B**, `a870de8bfb7b41592c252da96476aa4984aef80ad062273d5f9a9c7f1ce7e213`), version **0.2.17** — an **update** of the entry
+(**174,244 B**, `d0f1df7ecbf812115560042b59ef4cbc19605c04aaed5bc28845c2cabb02c1f8`), version **0.2.18** — an **update** of the entry
 this campaign owns (`Add rftoolsbuilder 0.2.0`, PR #1276, then 0.2.2 merged; 0.2.3 through
-0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.17` and
+0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.18` and
 the body names the superseded PR. Versions 0.2.11–0.2.14 were verified but stayed
 unpublished; **no registry or PR API call was made by this slice**. Publishing
 still needs the maintainer's approval (ARCHITECTURE.md §8).
+
+**Changelog (0.2.18) — supersedes 0.2.17:**
+
+- **The scanner module blocks (gap 6).** The Composer, Projector and Scanner
+  blocks (`rftoolsbuilder:composer`, `rftoolsbuilder:projector`,
+  `rftoolsbuilder:scanner`) with their block entities: the scanner walks the
+  box its input card names and stamps a scan card into its output slot, the
+  composer writes the union, subtract or intersect of its nine tab cards
+  (each with operation, rotation and flip) onto its output card, and the
+  projector holds a shape card and projects a scan card's cells as block
+  models above itself, stepping offset, scale and angle toward their
+  destinations one unit a tick. `/rftoolsbuilder scanner`, `composer`,
+  `projector`, `scannerstatus`, `composerstatus`, `composerop`,
+  `projectoradjust` and `projectorstatus` drive them (slot loads by command,
+  as the mover/chamber selections are named). The composer recipe is carried
+  and crafted in game; the scanner/projector recipes name
+  `rftoolsbase:infused_diamond`, which the sibling port does not register, so
+  they are dropped as dead data. In jar 7.0.8 the three blocks hold no FE
+  buffer (their config values are unreferenced), so they consume none; a
+  Builder replaying their cards pays its usual 500 FE a cell (27-cell scan
+  replay spent exactly 13500 FE, 45-cell composition exactly 22500 FE in
+  game). 120 tests (was 114), clippy clean, `check` 0 (783 API items);
+  `SELFTEST=composer` and the unmodded control both `EXIT:1`. The projector
+  draws scan volumes only — formula shapes project their state but draw no
+  planes — and the FILTER/MODIFIER/GHOST slot items, redstone operations and
+  GUIs stay out (slice-18 section).
 
 **Changelog (0.2.17) — supersedes 0.2.16:**
 
@@ -3213,23 +3252,220 @@ measured `EXIT:1` on the first e2e attempt).
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
+## Slice 18 (0.2.18, 2026-12-12) — the scanner module blocks: composer, projector, scanner
+
+The gap line this slice answers, verbatim from *Gaps* 6: *"**Composer, projector
+and scanner**, hence `SHAPE_COMPOSITION` and `SHAPE_SCAN` shapes
+(`modules/scanner`)."* Slice 13 carried the two shapes as command-authored
+card data; this slice carries the three blocks that produce and show them.
+Class `content`, tier `deep` as every slice before it: three machines-shaped
+block entities (card slots, ticks, saved state). Gate first, per part; no
+publishing by this slice (the orchestrator appends 0.2.18 to PR #1827).
+
+### The jar's inventory (re-derived, `javap -p -c` over the extracted classes)
+
+Jar `rftoolsbuilder-1.21-7.0.8.jar` (1,054,376 B, 615 entries), branch
+`1.21_neo` @ `409049466`:
+
+| Part | Jar facts |
+|---|---|
+| Scanner (`ScannerTileEntity`) | `SLOT_IN=0, SLOT_OUT=1, SLOT_FILTER=2, SLOT_MODIFIER=3`; `dataDim` default (5,5,5), `dataOffset` (0,0,0); tick starts a scan when IN is non-empty (`scan()` reads the IN card's dimension, centre = pos + dataOffset, `tl = centre - dim/2`), walks one x-slice per `progressScan` call within `surfaceAreaPerTick` (262144), empty/filter-rejected cells get palette 0 (excluded), and `stopScanArea` stamps the OUT stack (`updateScanCard`: SHAPE_SCAN, dimension, offset, scanId) with the volume in the world `ScanDataManager`. Progress = `(x-tl.x)*100/max(1,dimX)`, -1 idle |
+| Composer (`ComposerTileEntity`) | `SLOT_COUNT=9, SLOT_OUT=0, SLOT_TABS=1, SLOT_GHOSTS=10` (19 slots); nine modifiers (`mod_op/mod_rot/mod_flipy`) saved as `ops`; tick: if dirty, `updateOutput()` copies each non-empty TAB card, sets its modifier and ghost material, writes the children onto the OUT stack and sets SHAPE_COMPOSITION solid. No energy field |
+| Projector (`ProjectorTileEntity`) | `SLOT_CARD=0`; defaults active=true, verticalOffset=0.2, scale=0.01, angle=0, scanline/sound on, grayscale/renderBlockModels off; `updateProjecting`: projecting = active && card present; opcodes ON/OFF/SCAN/OFFSET/ROT/SCALE/GRAYON/GRAYOFF step offset/scale/angle one unit toward their destinations (0.3 deadband in double units); `getOffsetInt` = round(offset*20) = 4, `getScaleInt` = round(20*ln(1+(scale-0.001)/0.1*147.4131)) = 53. Render is the client `ProjectorRenderer`/`ShapeRenderer`. No energy consumption in `tickServer` |
+| Energy config | `ScannerConfiguration`: scannerMaxRF 500000 / receive 20000 / use 1000; projectorMaxRF 500000 / receive 10000 / use 1000; maxScannerDimension 512, maxScannerOffset 2048. **No extracted scanner/shapes/builder class references SCANNER_*/PROJECTOR_* except ScannerConfiguration itself, and none of the three tile entities holds an energy storage** — in 7.0.8 the three blocks consume no FE. The port declares no FE buffer for them; the Builder replay keeps its proven 500 FE/cell |
+| Content | facing blockstates, cube block models with `machinecomposer/machineprojector/machinescanner` up textures, item models, loot tables (copy_name + the jar's mcjtylib copy_components, dropped as for the Builder), recipes. Composer's recipe (paper/brick/`rftoolsbase:machine_frame`) crafts in the sibling port; scanner/projector recipes name `rftoolsbase:infused_diamond`, which `ports/rftoolsbase` does not register (its items are dimensionalshard, machine_base, machine_frame, machine_infuser) — those two recipes are **dropped as dead data**, recorded here |
+
+### Per-part pin surface verdicts (pin `11cd443`)
+
+| Part | Verdict |
+|---|---|
+| Block/item registration for the three blocks | **PASS** — content declarations on the stonecutter template, as the mover/shield/chamber blocks |
+| BE Parts + containers (4 / 19 / 1 slots) + server ticks | **PASS** — `ModContainer.slots` + `BlockEntityPart` ticks proven by Builder/mover/shield at this pin |
+| Scan capture (read world cells, store volume on a card) | **PASS** — `LevelRef::block` + `BlockKey::id` and the `volume` component list, proven by slice 13; the jar's world `ScanDataManager` keyed by scanId is **not** carried (the volume rides the output card, the slice-13 design) |
+| Composer output stamping | **PASS** — children compounds in the card component (slice 13) |
+| Projector state (active/projecting, gradual opcode steps) | **PASS** — saved ints + tick, the mover/shield data-slot pattern |
+| Projector hologram render | **PASS (surface exists)** — `hook:block_entity_submit` + `BlockEntityDrawContext::block` ("draws a block's model ... as vanilla's submitBlockModel"), proven in game by framedblocks/computercraft at this pin. Carried for scan cards only (their cells carry block ids); formula shapes draw no planes (below) |
+| Projector redstone operations, GUI selections, scanline/grayscale/sound/auto-rotate/render-models toggle | **not ported** — selections become commands (mover/chamber precedent); the tick-carried fields that remain (active, offset/scale/angle destinations) are carried |
+| Scanner FILTER/MODIFIER slots, composer GHOST slots | **declared empty** — the filter-module/modifier/ghost-material items are not carried (the Builder's filter rides its card component since slice 7); recorded deviations |
+| GuiShapeCard, spawn protection | **not re-dispatched** — still `blocked(...)` at 11cd443 (slices 16-17); re-check at the next pin only |
+
+### What the port carries
+
+- **Content** for `rftoolsbuilder:composer|projector|scanner`: jar blockstates,
+  block/item models and front textures (verbatim, MIT), block declarations on
+  the stonecutter template, loot tables (copy_name only), lang lines,
+  creative-tab entries, and the composer recipe in the 26.3 dialect (crafted
+  in game by `craft_check.py`).
+- **Pure rules** (`runtime.rs`): the scanner clamps (512 / ±2048) and progress
+  percent, `composer_children` (tabs in order, empties dropped, modifier set
+  into the child copy), the projector int readouts and inverse scale mapping,
+  `projector_step`, and the three byte-stable readouts — six new tests.
+- **Glue** (`support.rs`): three BE Parts with the jar's slot counts; card
+  slots in saved compounds (the Builder's `cardItem`/`cardData` pattern per
+  named slot), mirrored into the containers each tick. The scanner tick walks
+  one x-slice per tick inside the surface budget and stamps its OUT card; the
+  composer tick rewrites the OUT card's children when they differ; the
+  projector tick recomputes `projecting = active && card` and steps its three
+  destinations, pushing its update tag (card + fields) to the client, whose
+  `block_entity_submit` draws each scan cell's block model under the pose at
+  full-bright light. `/rftoolsbuilder scanner|composer|projector <pos>
+  <mode>`, `scannerstatus`, `composerop`, `composerstatus`,
+  `projectoradjust`, `projectorstatus` drive the slots (hand loads consume
+  the held card; takes give it back, refusing when empty).
+
+### Deviations (deliberate, recorded)
+
+1. **Slot loading by command**, as the mover/chamber selections are named:
+   `load/unload/out/take` move the held card into the named saved slot. The
+   scanner creates its OUT card when the slot is empty at completion (the jar
+   stamps only a stack the player placed there, plus a private render stack).
+2. **No FE** on the three blocks (the jar's config values are unreferenced in
+   7.0.8 — measured above); the Builder replay pays exactly 500 FE/cell.
+3. **Projector render**: scan volumes draw block models; formula shapes
+   (composition/plain) draw nothing — the jar draws coloured planes for them
+   and block models only with `renderBlockModels` (default off), and neither
+   plane colour nor a ghost material is carried. Scanline, grayscale, sound
+   and auto-rotate are not carried.
+4. **No world scan store**: no `scanId`; the volume is the card's `volume`
+   component (slice 13), so a scan card is self-contained.
+5. **Scanner/composer/projector recipes**: only the composer's is carried
+   (the other two name a sibling item that does not exist in the rftoolsbase
+   port); the blocks are still obtainable by give/setblock, as the mover
+   blocks were before any recipe proof.
+
+### Red → green
+
+- **Red (unit):** six new tests written first failed to compile
+  (`evidence/rftoolsbuilder/red-composer-blocks-compile.log`): `cannot find
+  function scanner_clamp_dimension`, `… projector_step`, `… composer_children`,
+  31 errors, `TEST_EXIT:101`. Green after the runtime: `120 passed; 0 failed`
+  (was 114).
+- **Red (in game, rig):** the first full-suite run reached the new phase and
+  failed at the composition replay (`Composition, 45 cells, 28 placed`) — the
+  rig forgot the output card's projection offset, so the union built through
+  the Builder and the floor. The rig now authors offset 6 2 0 on the output
+  card, as slice 13 did; the same run's scanner/projector asserts had passed.
+- **Red (vision, two frames):** the first projector screenshot showed night
+  terrain and no projector — the camera spot had no floor and the player fell
+  (parsed status still claimed projecting; the discrepancy was the rig).
+  The daylight re-frame then showed the hologram as a pure-black cube: the
+  submit pose carries no light, so block models drew unlit. `set_light` to
+  full-bright fixed it; the third frame shows the lit stone cube (below). The
+  image and the parsed status now agree, and the first two frames are kept as
+  the record of both defects.
+
+### In game (0.2.18)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log`:
+
+```
+recipe PASS: all three carried shaped recipes craft with their declared id and count...
+  composer: 4 paper + 4 brick + 1 machine frame -> {"count": 1, "item": "rftoolsbuilder:composer", "slot": 200}
+  composer with a stick where the brick goes -> null
+scanner idle status: Scanner at 66 102 -71: no input card
+composer idle status: Composer at 78 102 -71: 0 children, no output card
+composer take refusal: no output card in the composer
+projector idle status: Projector at 82 102 -71: idle, no shape card, offset 4, scale 53, angle 0
+scanner load: Scanner input card loaded: Box 3x3x3 offset 6 2 0
+scanner status: Scanner at 66 102 -71: dim 3x3x3 offset 6 2 0 centre 72 104 -71, progress 100, 27 cells, scan complete, output card ready
+scanner take: Scanner output card taken: 27 cells
+projector load: Projector card loaded: 27 cells
+projector on: Projector on
+projector adjust: Projector scale destination 146
+projector status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+scan replay status: Builder at 62 101 -47: Scan, 27 cells, 27 placed, scan complete
+scan replay spent: 13500 FE (expected 13500 = 27 x 500)
+composer load 1: Composer tab 1 loaded: Box 3x3x3 offset 0 0 0
+composer load 2: Composer tab 2 loaded: Box 3x3x3 offset 2 0 0
+composerop: Composer tab 2: union 0 flipY false
+composer out: Composer output card loaded
+composer status: Composer at 78 102 -71: 2 children, 45 cells
+composer take: Composer output card taken: 2 children
+composition status: Builder at 90 101 -47: Composition, 45 cells, 45 placed, scan complete
+composition chest stone: 1683 (expected 1683)
+composition spent: 22500 FE (expected 22500 = 45 x 500)
+PASS: ... (every earlier phase green on the same run, recipes first)
+EXIT:0
+```
+
+Vision: `e2e-projector-scan.png` was opened with the image reader — daylight,
+the composer block visible at the left, and a lit 3x3x3 stone cube (the
+projected scan volume at scale ~1.0) hanging centre-frame above the projector
+block, which the cube occludes from this camera; that agrees with the parsed
+`projecting 27 cells, offset 4, scale 146, angle 0` readout. The cube's stone
+texture is readable at full-bright; the previous black-cube frame is the
+record of the unlit-submit defect above.
+
+Every assertion can fail: `SELFTEST=composer` expects 46 composed cells and
+ends `FAIL: the composer did not compose 46 cells: Composer at 78 102 -71:
+2 children, 45 cells` + `EXIT:1`; the unmodded control ends `EXIT:1` at the
+first give; the idle refusals are parsed strings, not absent errors.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-package.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `e2e-control.log` |
+| `SELFTEST=composer` | `FAIL: the composer did not compose 46 cells` + `EXIT:1` | `e2e-composer-selftest.log` |
+| chunk load (slice 5 leg, re-run) | **`PASS`** + `EXIT:0` | `e2e-chunkload.log` |
+
+**Coverage — the scanner-module families:**
+
+| family | status | proof |
+|---|---|---|
+| scanner/composer/projector blocks + items | **tested** | setblock + give + readback in game; unknown ids refused by the control leg's first give pattern |
+| scan capture (dim/centre/progress/cells, air excluded) | **tested** | unit: clamps + progress; in game: `progress 100, 27 cells`, centre parsed |
+| scanner output stamp (shape/dim/offset/volume on the OUT card) | **tested** | `Scanner output card taken: 27 cells`; the same card replays 27 in a Builder |
+| composer tabs, modifiers, output stamp | **tested** | unit: children/modifier/order; in game: `2 children, 45 cells`, take reply, 45 placed |
+| projector card/active/projecting + gradual steps | **tested** | unit: int readouts + step; in game: scale destination 146 reached after the wait, parsed status |
+| projector hologram (scan cells as block models) | **tested** | screenshot read by eye (lit stone cube) agreeing with the parsed status; formula shapes draw nothing (deviation 3) |
+| FE exactness | **tested** | scan replay spent 13500, composition spent 22500 (500/cell); the three blocks themselves consume none in jar 7.0.8 (gate record) |
+| composer recipe | **tested** | `craft_check.py`: crafts composer, ingredients consumed, stick control empty |
+| scanner/projector recipes | **not ported** | name `rftoolsbase:infused_diamond`, absent from the sibling port — dropped as dead data |
+| FILTER/MODIFIER/GHOST slots, redstone ops, GUIs, world ScanDataManager, scanline/grayscale/sound/auto-rotate | **not ported** | recorded deviations above; slots declared at the jar's counts and left empty |
+
+### Ladder (0.2.18)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`); compiles/tests forwarded. `BUILD_LOCAL=1`
+only for: the rustfmt apply on the three src files, the `cargo horizon-mod`
+check/build/file-check/fits package steps (no subcommand on the remote runner),
+and the launcher bundle-game build + e2e legs (local bundle export; forwarding
+dropped `GAME`). `HORIZON_SDK_BASE=.../sdk/11cd443/channel` for check/fits.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, six new tests first | 31 compile errors, `TEST_EXIT:101` | `red-composer-blocks-compile.log` |
+| unit tests | `cargo test --offline` | `120 passed; 0 failed` (was 114) | `repin-11cd443/sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `repin-11cd443/clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `repin-11cd443/fmt.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files ...` | `recipe-guard-composer-green.log` |
+| SDK gate | `cargo horizon-mod check` | 783 API items, `Made for 11cd443.`, `CHECK_EXIT:0` | `repin-11cd443/check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` x2 | `CMP_IDENTICAL`, 174,244 B, sha256 `d0f1df7e...02c1f8` | `repin-11cd443/build.log`, `build2.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.18 (native-mod, format native-1/11cd443.../e59da90..., for 26.3)`, exit 0 | `repin-11cd443/file-check-fits.log` |
+| fits, the pin | `... --build 11cd4438...` | `11cd443  made for`, exit 0 | same |
+| fits, an older build | `... --build 0b14f8a...` | exit 1 (expected across the pin move) | same |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (96 entries, runtime byte-identical, skills gate PASS) | — |
+| game build | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)` | `../rftoolsbuilder-e2e/bundle-game-build-0218.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; composer-selftest and control `EXIT:1`; chunkload `PASS` | `../rftoolsbuilder-e2e/*.log` |
+| slice gate | `check-slice.py rftoolsbuilder --strict` | exit 0 | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-**Family:** the card screen (`GuiShapeCard`) and the screens that serve it — the
-rest of gap 7. Gap line: *"**The GUI** and the mod's own networking
-(`client/Gui*`, `network/*`)"* (container half closed in slice 17). It fits
-`deep`'s client half: a held-card editor with no new block or recipe. Gate
-before any code, on the two symbols slice 17 recorded absent: an item-scoped
-screen hook (the `screen` hook is block-keyed at 11cd443) that can bind text
-fields and choicelabels to a held stack, and a held-stack write-back route
-(the jar's `PacketUpdateCardInPlayer`/`PacketUpdateCardInInventory`) — if a
-later pin stamps either, the assertion is: open the card screen for a held
-card, set a dimension text field, assert the parsed `ctl ui` widget value and
-the card component `/rftoolsbuilder status` reads back after committing, with
-a `SELFTEST=cardgui` that shifts the expected field value ending `EXIT:1`.
-Beside it, re-check the one `blocked(…)` piece slice 16 recorded — spawn
-protection has no query handle at 11cd443; if a later pin stamps a
-`mayInteract`-shaped read, wire it into `cell_protected` and re-run the
-protected phases before any other quarry work. Publishing stays the
-orchestrator's (`Update rftoolsbuilder 0.2.17` on the open PR); no
+**Family:** the pin-gated re-checks — the card screen (`GuiShapeCard`, gap 7
+rest) and spawn protection (slice 16). Gap lines: *"**The GUI** and the mod's
+own networking (`client/Gui*`, `network/*`)"* (item-screen part still
+`blocked(no item-scoped screen hook at 11cd443)`) and slice 16's
+`blocked(no mayInteract handle at 11cd443)`. Briefs must **not** re-dispatch
+either at 11cd443; each is re-checked against the next pin's surface first —
+an item-scoped screen hook binding text fields to a held stack (assertion:
+open the card screen, set a dimension field, assert the parsed `ctl ui`
+value and the card `/status` reads back, `SELFTEST=cardgui` shifting the
+expected value to `EXIT:1`), and a `mayInteract`-shaped read wired into
+`cell_protected` with the protected phases re-run. Beside them, the projector
+can grow formula-shape drawing (composition/plain cards currently project
+their state but draw no planes — deviation 3 above) if a colour/material
+source is agreed from the jar's ghost-block path. Publishing stays the
+orchestrator's (`Update rftoolsbuilder 0.2.18` on the open PR); no
 registry/PR API call was made by this slice.

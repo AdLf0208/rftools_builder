@@ -8,7 +8,10 @@
     "rftoolsbuilder:shield_projector",
     "rftoolsbuilder:shield_block",
     "rftoolsbuilder:shield_template_block",
-    "rftoolsbuilder:space_chamber_controller"
+    "rftoolsbuilder:space_chamber_controller",
+    "rftoolsbuilder:composer",
+    "rftoolsbuilder:projector",
+    "rftoolsbuilder:scanner"
   ],
   "title": "itemGroup.rftoolsbuilder"
 }
