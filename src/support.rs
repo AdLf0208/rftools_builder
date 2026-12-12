@@ -16,11 +16,11 @@ use mod_api::{
     self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntitySubmitEvent,
     BlockEntityTickEvent, BlockEntityTicksEvent, BlockEntityUpdateTagEvent, BlockKey, BlockPart,
     BlockState, BlockUpdateFlags, Capability, ClientHost, Command, CommandArgumentValue,
-    CommandSource, Component, Compound, CrosshairTarget, ENERGY, Flow, GuiLayer, GuiLayerDrawEvent,
-    GuiLayerPlacement, Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEMS, Identifier,
-    InteractionResult, ItemPart, ItemResource, ItemStack, LevelRef, LevelSide, MenuButtonEvent,
-    ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerContainerOpenEvent, PlayerRef,
-    RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
+    CommandSource, Component, Compound, CrosshairTarget, CubeFace, ENERGY, Flow, GuiLayer,
+    GuiLayerDrawEvent, GuiLayerPlacement, Hand, Host, HostBlockStates, HostSide, HostTransaction,
+    ITEMS, Identifier, InteractionResult, ItemPart, ItemResource, ItemStack, LevelRef, LevelSide,
+    MenuButtonEvent, ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerContainerOpenEvent,
+    PlayerRef, RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
     RenderLevelStage, RenderLevelStageEvent, ResourceHandler, RightClickBlockEvent,
     RunModCommandEvent, Screen, ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost,
     SoundSource, Tag, Text, TicketController, TicketOwner, UseOnEvent, WorldDepth, WorldLine,
@@ -35,14 +35,15 @@ use crate::runtime::{
     LOOKUPS_PER_TICK, MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE,
     MOV_SLOT_FLAGS, MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE,
     MOVER_HAS_CARD, MOVER_MOVING, MoverStatus, PROJECTOR_DEFAULT_OFFSET_INT,
-    PROJECTOR_DEFAULT_SCALE_INT, Progress, ProjectorStatus, QUARRY_REPLACE, QUARRY_TOOL, Quarry,
-    QuarryStep, REPLACE_DENIED, Refusal, RefusalReason, SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF,
-    SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape, ShapeOperation, ShieldMode, Status,
-    SupportStatus, Voiding, adjusted_cost, arrival_flags, arrived, cell_cost, chamber_cost,
-    chamber_line, chamber_plan, composer_children, composer_line, controller_line, energy_line,
-    filter_match, filter_skip_cost, fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at,
-    gui_energy_data, gui_restart, gui_slot_positions, mover_available, mover_line, moving_position,
-    power_per_move, projector_line, projector_scale_of_int, projector_step, replace_permitted,
+    PROJECTOR_DEFAULT_SCALE_INT, PROJECTOR_DEFAULT_TINT, Progress, ProjectorStatus, QUARRY_REPLACE,
+    QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal, RefusalReason,
+    SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF, SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape,
+    ShapeOperation, ShieldMode, Status, SupportStatus, Voiding, adjusted_cost, arrival_flags,
+    arrived, cell_cost, chamber_cost, chamber_line, chamber_plan, composer_children, composer_line,
+    controller_line, energy_line, filter_match, filter_skip_cost, fluid_cost, fluid_line,
+    fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart, gui_slot_positions,
+    mover_available, mover_line, moving_position, power_per_move, projector_line,
+    projector_plane_cells, projector_scale_of_int, projector_step, replace_permitted,
     scanner_clamp_dimension, scanner_clamp_offset, scanner_line, scanner_progress, shield_line,
     shield_powered, shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume,
     source_to_dest, step_delta, tank_after, total_ticks,
@@ -1003,7 +1004,8 @@ impl BlockEntityPart for Composer {
 }
 
 /// The shape projector: it ticks the projecting flag and the gradual opcode
-/// steps, and submits the held scan card's block models to the client.
+/// steps, and submits the held card to the client (scan block models, or
+/// formula planes for a plain/composition card).
 struct Projector;
 
 #[mod_api::horizon_part]
@@ -5835,12 +5837,20 @@ fn projector_update_tag(nbt: &Compound) -> Compound {
     tag
 }
 
+/// The face sprite a formula plane is tinted with: the jar's planes are
+/// untextured `POSITION_COLOR` quads, so the nearest pin surface is a cube
+/// whose faces are a texture times the material tint. The texture is this
+/// package's own plain white tile (`textures/block/projector_plane.png`,
+/// generated), so the tint reads as the jar's flat COL_DEFAULT.
+const PROJECTOR_PLANE_SPRITE: &str = "rftoolsbuilder:block/projector_plane";
+
 /// `ProjectorRenderer.render`: the held shape's cells drawn above the block.
-/// The jar draws shape planes (block models only with `renderBlockModels`,
-/// default off) through its networked `ShapeRenderer`; this package draws
-/// each scan cell's block model under the pose (recorded simplification:
-/// scanline, grayscale, sound and auto-rotate are not carried, and formula
-/// shapes draw no planes here — only scan volumes carry block ids).
+/// A scan card draws each volume cell's block model under the pose (the
+/// jar's `renderBlockModels` mode); a plain or composition card draws its
+/// plane cells (`runtime::projector_plane_cells`) as tinted cubes — the
+/// jar's coloured planes, whose colour for a palette value of 0 is
+/// `COL_DEFAULT` ([`runtime::PROJECTOR_DEFAULT_TINT`]). Scanline, grayscale,
+/// sound, auto-rotate and per-child ghost materials are not carried.
 fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     if !matches!(
         event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
@@ -5851,9 +5861,6 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
     let Some((_, data)) = saved_card(&event.entity.nbt) else {
         return;
     };
-    if data.card.shape != Shape::Scan {
-        return;
-    }
     let state = proj_state(&event.entity.nbt);
     let scale = projector_scale_of_int(state.scale);
     let lift = 1.0 + state.offset as f32 / 20.0;
@@ -5868,18 +5875,60 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
     // Full-bright light: the submit pose carries no light of its own here, and
     // unlit models read as a black cube (measured on the first screenshot).
     event.draw.set_light(0x00f0_00f0);
-    for cell in data.volume.iter().take(PROJECTOR_MAX_DRAW_CELLS) {
-        let Some(key) = host.block_key(&cell.block) else {
-            continue;
-        };
-        event.draw.push();
-        event.draw.translate([
-            cell.relative[0] as f32,
-            cell.relative[1] as f32,
-            cell.relative[2] as f32,
-        ]);
-        let _ = event.draw.block(key, &[]);
-        event.draw.pop();
+    if data.card.shape == Shape::Scan {
+        for cell in data.volume.iter().take(PROJECTOR_MAX_DRAW_CELLS) {
+            let Some(key) = host.block_key(&cell.block) else {
+                continue;
+            };
+            event.draw.push();
+            event.draw.translate([
+                cell.relative[0] as f32,
+                cell.relative[1] as f32,
+                cell.relative[2] as f32,
+            ]);
+            let _ = event.draw.block(key, &[]);
+            event.draw.pop();
+        }
+    } else {
+        let face = CubeFace::new(PROJECTOR_PLANE_SPRITE);
+        let cells = projector_plane_cells(
+            data.card,
+            &data.children,
+            &data.volume,
+            PROJECTOR_MAX_DRAW_CELLS as u64,
+        );
+        for cell in cells {
+            if let Some(block) = &cell.block {
+                let Some(key) = host.block_key(block) else {
+                    continue;
+                };
+                event.draw.push();
+                event.draw.translate([
+                    cell.relative[0] as f32,
+                    cell.relative[1] as f32,
+                    cell.relative[2] as f32,
+                ]);
+                let _ = event.draw.block(key, &[]);
+                event.draw.pop();
+                continue;
+            }
+            // `draw.cube` takes texels (16 to a block, as a model element's
+            // box does — measured: block-unit coordinates drew a 3-texel speck),
+            // and a face with no UVs takes the box's own texels, so the box
+            // stays at 0..16 under a per-cell translate or its faces sample
+            // neighbouring atlas sprites (measured: offset boxes drew atlas
+            // neighbours instead of the flat tint).
+            let [x, y, z] = cell.relative;
+            event.draw.push();
+            event.draw.translate([x as f32, y as f32, z as f32]);
+            let _ = event.draw.cube(
+                [0.0, 0.0, 0.0],
+                [16.0, 16.0, 16.0],
+                [Some(face); 6],
+                PROJECTOR_DEFAULT_TINT,
+            );
+            event.draw.pop();
+        }
     }
     event.draw.pop();
 }

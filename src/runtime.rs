@@ -494,6 +494,12 @@ impl CellSet {
     pub fn contains(&self, relative: [i32; 3]) -> bool {
         self.cells.binary_search(&relative).is_ok()
     }
+
+    /// The set's cells, in the sorted order they are stored in.
+    #[must_use]
+    pub fn positions(&self) -> &[[i32; 3]] {
+        &self.cells
+    }
 }
 
 /// The cells a composition covers, relative to the Builder at the origin.
@@ -864,6 +870,113 @@ pub fn projector_line(at: [i32; 3], status: &ProjectorStatus) -> String {
             status.cells
         )
     }
+}
+
+/// `ShapeBlockInfo.COL_DEFAULT`: the (r, g, b) every palette value of 0 is
+/// coloured with. That is the jar's verdict for a cell whose formula has no
+/// block state of its own — `IFormula.getLastState` defaults to null, the
+/// server allocates it palette value 0 (`StatePalette.alloc(null, -1)`), and
+/// the client decodes 0 to the SUPPORT block's state, whose colour
+/// `ShapeBlockInfo.getColor` special-cases to this. Plain formula cards and
+/// ghost-less composition children therefore draw in this colour.
+pub const PROJECTOR_DEFAULT_COLOUR: [f32; 3] = [0.5, 0.3, 0.5];
+
+/// [`PROJECTOR_DEFAULT_COLOUR`] packed as the `0xRRGGBB` tint the pin's
+/// `BlockEntityDrawContext::cube` takes.
+pub const PROJECTOR_DEFAULT_TINT: u32 = 0x007F_4C7F;
+
+/// One cell the projector draws for a held card, in projector-local block
+/// coordinates (the shape centred on the projector, as the jar's
+/// `getRenderPositions` enumerates `x - dim/2 .. dim/2`).
+///
+/// `block` is the cell's palette state when the formula names one — a scan
+/// cell's scanned block (`FormulaScan.getLastState`) — and `None` for the
+/// palette value 0 described at [`PROJECTOR_DEFAULT_COLOUR`]. A composition
+/// child's ghost block would name its block here the same way
+/// (`FormulaComposition.setup` reads `ShapeCardChild.ghostBlock`); this
+/// package does not carry ghost blocks, so its composition cells are `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectorPlaneCell {
+    /// The cell's position relative to the projector's centre.
+    pub relative: [i32; 3],
+    /// The palette block's id, or `None` for the default (value 0) material.
+    pub block: Option<String>,
+}
+
+/// The plane cells a projector emits for a held card, at most `cap` of them
+/// (`ShapeCardItem.getRenderPositions`): inside cells, with the interior of
+/// a solid card culled by the jar's visibility test (a cell is emitted when
+/// it sits on the box boundary or a neighbour is clear — for a plain formula
+/// `isClear` is just "outside", so the emitted set is the shell). A hollow
+/// card's ShapeID is not solid, so every cell of its corrected formula is
+/// emitted. The card's own offset is subtracted: the jar's projector shows
+/// the shape centred and hovering, and the offset only places a Builder's
+/// build. A scan card lists its volume cells with their blocks and is not
+/// culled here (the submit draws it as block models, as before).
+#[must_use]
+pub fn projector_plane_cells(
+    card: Card,
+    children: &[CompositionChild],
+    volume: &[ScanCell],
+    cap: u64,
+) -> Vec<ProjectorPlaneCell> {
+    if cap == 0 {
+        return Vec::new();
+    }
+    let centred = |pos: [i32; 3]| {
+        [
+            pos[0] - card.offset[0],
+            pos[1] - card.offset[1],
+            pos[2] - card.offset[2],
+        ]
+    };
+    let cells: Vec<([i32; 3], Option<String>)> = match card.shape {
+        Shape::Scan => volume
+            .iter()
+            .map(|cell| (cell.relative, Some(cell.block.clone())))
+            .collect(),
+        Shape::Composition => composition_cells_at(children, card.offset)
+            .positions()
+            .iter()
+            .map(|pos| (centred(*pos), None))
+            .collect(),
+        _ => {
+            // Culling can drop cells, so enumerate past the emit cap; the
+            // enumeration itself stays bounded (a submit must not walk a
+            // 50M-cell box every frame).
+            let enum_cap = cap.saturating_mul(8).saturating_add(4096);
+            let (found, _) = card.cells_within([0, 0, 0], enum_cap, enum_cap);
+            found.into_iter().map(|pos| (centred(pos), None)).collect()
+        }
+    };
+    let set = CellSet::from_cells(cells.iter().map(|(pos, _)| *pos));
+    const NEIGHBOURS: [[i32; 3]; 6] = [
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 1, 0],
+        [0, 0, -1],
+        [0, 0, 1],
+    ];
+    let cull = card.solid && card.shape != Shape::Scan;
+    let mut out = Vec::new();
+    'emit: for (pos, block) in cells {
+        if cull
+            && NEIGHBOURS
+                .iter()
+                .all(|step| set.contains([pos[0] + step[0], pos[1] + step[1], pos[2] + step[2]]))
+        {
+            continue;
+        }
+        out.push(ProjectorPlaneCell {
+            relative: pos,
+            block,
+        });
+        if out.len() as u64 >= cap {
+            break 'emit;
+        }
+    }
+    out
 }
 
 /// Why a card cannot be used.
@@ -5564,5 +5677,107 @@ mod tests {
             ),
             "Projector at 10 101 12: idle, no shape card, offset 4, scale 53, angle 0"
         );
+    }
+
+    #[test]
+    fn projector_planes_for_a_plain_solid_box_are_its_centred_shell() {
+        // The jar's `getRenderPositions` with `optimizeRenderShell` (a solid
+        // card) emits a cell only when it is on the box boundary or
+        // `isVisible` (a neighbour is clear); a plain formula's last state is
+        // null, so its palette value is 0, which the client decodes to the
+        // SUPPORT block and `COL_DEFAULT`. The card's own offset centres the
+        // shape at the projector, it does not shift the planes.
+        let mut plain = card(Shape::Box, true, [3, 3, 3]);
+        plain.offset = [6, 0, 0];
+        let cells = projector_plane_cells(plain, &[], &[], 8192);
+        assert_eq!(cells.len(), 26, "27 cells minus the one interior cell");
+        assert!(
+            cells.iter().all(|cell| cell.block.is_none()),
+            "a plain formula carries no palette block: every plane is COL_DEFAULT"
+        );
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.relative.iter().all(|axis| (-1..=1).contains(axis))),
+            "the planes are centred on the projector, not shifted by the card offset"
+        );
+        assert!(
+            !cells.iter().any(|cell| cell.relative == [0, 0, 0]),
+            "the centre cell has no clear neighbour and is culled"
+        );
+        assert_eq!(
+            projector_plane_cells(plain, &[], &[], 10).len(),
+            10,
+            "the submit budget caps the emitted planes"
+        );
+    }
+
+    #[test]
+    fn projector_planes_for_a_hollow_box_keep_every_shell_cell() {
+        // A hollow card's ShapeID is not solid, so the jar sends every cell
+        // of the corrected (border-only) formula: 98 for a hollow 5x5x5.
+        let cells = projector_plane_cells(card(Shape::Box, false, [5, 5, 5]), &[], &[], 8192);
+        assert_eq!(cells.len(), 98);
+        assert!(cells.iter().all(|cell| cell.block.is_none()));
+    }
+
+    #[test]
+    fn projector_planes_for_a_composition_cull_only_interior_cells() {
+        // Two unioned 3x3x3 children (offsets 0 and 2) cover 45 cells; the
+        // two box centres and the shared face's centre have every neighbour
+        // inside the union, so the jar's visibility test culls exactly those
+        // three. Ghost-less plain children carry no palette block.
+        let mut parent = card(Shape::Composition, true, [3, 3, 3]);
+        parent.offset = [6, 2, 0];
+        let children = [
+            box_child([0, 0, 0], ShapeOperation::Union),
+            box_child([2, 0, 0], ShapeOperation::Union),
+        ];
+        let cells = projector_plane_cells(parent, &children, &[], 8192);
+        assert_eq!(cells.len(), 42, "45 union cells minus 3 interior cells");
+        assert!(cells.iter().all(|cell| cell.block.is_none()));
+        for culled in [[0, 0, 0], [1, 0, 0], [2, 0, 0]] {
+            assert!(
+                !cells.iter().any(|cell| cell.relative == culled),
+                "interior cell {culled:?} is culled"
+            );
+        }
+        assert!(
+            cells.iter().all(|cell| cell
+                .relative
+                .iter()
+                .zip([(-1..=3), (-1..=1), (-1..=1)])
+                .all(|(axis, range)| range.contains(axis))),
+            "the parent offset is subtracted: planes centre on the projector"
+        );
+    }
+
+    #[test]
+    fn projector_planes_for_a_scan_carry_the_scanned_blocks() {
+        // A scan formula's last state is the scanned block, so its palette
+        // value names that block instead of the default.
+        let volume = [
+            ScanCell {
+                relative: [0, 0, 0],
+                block: "minecraft:stone".to_owned(),
+            },
+            ScanCell {
+                relative: [1, 0, 0],
+                block: "minecraft:dirt".to_owned(),
+            },
+        ];
+        let cells = projector_plane_cells(card(Shape::Scan, true, [3, 3, 3]), &[], &volume, 8192);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].block.as_deref(), Some("minecraft:stone"));
+        assert_eq!(cells[1].block.as_deref(), Some("minecraft:dirt"));
+    }
+
+    #[test]
+    fn the_projector_default_colour_is_the_jars_col_default() {
+        // `ShapeBlockInfo.COL_DEFAULT` (0.5, 0.3, 0.5) is the colour of the
+        // SUPPORT state a palette value of 0 decodes to; packed 0xRRGGBB it
+        // is 0x7F4C7F.
+        assert_eq!(PROJECTOR_DEFAULT_COLOUR, [0.5, 0.3, 0.5]);
+        assert_eq!(PROJECTOR_DEFAULT_TINT, 0x007F_4C7F);
     }
 }

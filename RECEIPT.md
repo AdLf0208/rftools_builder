@@ -1,11 +1,11 @@
-# Package receipt — rftoolsbuilder 0.2.18
+# Package receipt — rftoolsbuilder 0.2.19
 
 | field | value |
 |---|---|
-| version | `0.2.18` |
+| version | `0.2.19` |
 | file | `rftoolsbuilder.hmod` |
-| bytes | 174,244 |
-| sha256 | `d0f1df7ecbf812115560042b59ef4cbc19605c04aaed5bc28845c2cabb02c1f8` |
+| bytes | 178,118 |
+| sha256 | `dec639f1d4329477b78ce0e7f03ec3a5dc12c9994b589581ee6b30934e940e7e` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

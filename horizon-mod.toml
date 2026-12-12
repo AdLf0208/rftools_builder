@@ -1,6 +1,6 @@
 id = "rftoolsbuilder"
 name = "RFTools Builder"
-version = "0.2.18"
+version = "0.2.19"
 description = """RFTools Builder for Horizon: the Builder block and its shape cards. A card carries a
 shape (box, sphere, cylinder, capped cylinder, prism, cone, top and bottom dome, torus, heart) or
 one of the quarry card types (normal, silk touch, fortune, and their clearing variants) or the void
@@ -41,7 +41,9 @@ Back/Collect modes are not carried. The scanner module blocks are carried: the S
 its input card names and stamps a scan card into its output slot, the Composer writes the union,
 subtract or intersect of its nine tab cards (each with its operation, rotation and flip) onto its
 output card, and the Projector holds a shape card and projects a scan card's cells as block models
-above itself, stepping its offset, scale and angle toward their destinations one unit a tick; a
+and a plain or composition card's formula cells as tinted planes (the jar's COL_DEFAULT purple-grey
+for a cell with no material of its own) above itself, stepping its offset, scale and angle toward
+their destinations one unit a tick; a
 Builder replays the scanner's and composer's cards at its usual 500 FE a cell. In jar 7.0.8 the
 three blocks hold no FE buffer (their config values are unreferenced), so they consume none."""
 authors = ["McJty"]

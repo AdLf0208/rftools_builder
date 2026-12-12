@@ -3451,21 +3451,173 @@ dropped `GAME`). `HORIZON_SDK_BASE=.../sdk/11cd443/channel` for check/fits.
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
 
+## Slice 19 (0.2.19, 2026-12-12) — projector formula-shape plane drawing
+
+The gap line this slice answers, verbatim from slice 18's *Next slice*:
+*"Beside them, the projector can grow formula-shape drawing (composition/plain
+cards currently project their state but draw no planes — deviation 3 above) if
+a colour/material source is agreed from the jar's ghost-block path."* Gate
+first, per part; no publishing by this slice (the orchestrator appends 0.2.19
+to PR #1827). GuiShapeCard and spawn protection were not re-dispatched at
+`11cd443` (still pin-blocked; next-pin re-check only).
+
+### The jar's formula/ghost path (re-derived, `javap -p -c` over the jar)
+
+| Part | Jar facts |
+|---|---|
+| Plane request | `ProjectorRenderer.render` calls `ShapeRenderer.renderShapeInWorld(pose, stack, verticalOffset, scale, angle, scanline, shapeID, renderBlockModels)`: push, translate (0.5, offset, 0.5), scale, rotateY(angle). The client sends `PacketRequestShapeData(card, shapeID, checksum)`; the server builds `correctFormula(isSolid(card))`, calls `setup(level, (0,0,0), dimension, cardCopy)`, then pushes one work unit per Y layer (`ShapeDataManagerServer.pushWork(shapeID, stack, checksum, formula, shapeID.isSolid(), offsetY, player)`, layers = dimension.y) |
+| Server planes | `ShapeCardItem.getRenderPositions(stack, optimizeRenderShell = shapeID.isSolid, RLE, StatePalette, formula, offsetY)` walks the centred box (`x - dim/2` … per axis, one Y layer per work unit). An inside cell emits `StatePalette.alloc(formula.getLastState(), -1) + 1`, except under optimize when the cell is interior (not on a box boundary) and `IFormula.isVisible` is false, where it stays 255 (empty). `StatePalette.alloc(null, -1)` returns -1 |
+| Client decode | `PacketReturnShapeData.decodePlane`: 255 = empty; **0 = the SUPPORT block's default state**; n>0 = `palette[n-1]` (out of range also SUPPORT). A plain formula's `getLastState()` is the `IFormula` default (null), so every plain cell decodes to SUPPORT |
+| Colour | `ShapeBlockInfo.getColor`: SUPPORT and the default return `COL_DEFAULT` = (0.5, 0.3, 0.5); lava and nether brick have their own constants; everything else is the block's `MapColor` (0xRRGGBB bytes over 255), red map colour keeping COL_DEFAULT. `renderPlaneImmediate` draws `POSITION_COLOR` quads (top/bottom faces ×0.8, side faces ×1.2 when the neighbour is occupied), or block models under `renderBlockModels` (default off) |
+| Ghost path | `ShapeCardData.ShapeCardChild(stack, modifier, ghostBlock)`; `FormulaComposition.setup` reads each child's `ghostBlock` into its `blockStates` (that block's default state), else the child's `getLastState()`, and `isInside` records the winning child's state. `ShapeCardItem.setGhostMaterial` stamps it from a block item, empty/air clearing. A **plain** formula never reads it: `FormulaBox.setup` ignores the stack and has no `getLastState` override — so a plain card's ghost field (if any) cannot colour its planes |
+| Visibility | `IFormula.isVisible` = any neighbour `isClear`; `isClear` = outside the shape, or the last state is a non-solid block. For a plain formula (null state) that is exactly "a neighbour outside the shape" |
+
+### Per-part pin surface verdicts (pin `11cd443`)
+
+| Part | Verdict |
+|---|---|
+| Formula cell enumeration | **PASS** — pure `runtime` (`Card::cells_within`, `composition_cells_at`) already carries the jar's formulas; the plane rule is a bounded enumeration plus the shell cull |
+| Colour/material source | **PASS for palette 0** — agreed from the jar path above: plain and ghost-less composition cells are SUPPORT/`COL_DEFAULT` (0.5, 0.3, 0.5), packed tint `0x7F4C7F`. **PASS for scan palette states** (the scanned block id). **`blocked(ghostBlock not carried in CompositionChild)`** — the composer GHOST slots stay empty and children carry no ghost material, so a ghost child's jar colour (its ghost block's map colour) is not reproduced; those cells draw COL_DEFAULT here |
+| Plane geometry | **PASS** — `BlockEntityDrawContext::cube` in the existing `block_entity_submit` (the framedblocks precedent at this pin). Measured: cube coordinates are **texels** (16 to a block) and a face with no UVs takes the box's own texels, so each cell draws a 0..16 box under a per-cell translate (see Red below) |
+| Offset/scale/angle | **PASS** — the unchanged submit pose (`translate(0.5, 1 + offsetInt/20, 0.5)`, rotateY(angleInt), `scale(projector_scale_of_int)`); plane coordinates centre the shape (card offset subtracted), as the jar's centred enumeration does |
+| Scan-card hologram | **PASS (unchanged)** — scan cards still draw block models through the slice-18 branch, byte-for-byte |
+
+### What the port carries
+
+- **Pure rule** (`runtime::projector_plane_cells`): plain cells from
+  `Card::cells_within` (enumerated past the emit cap, bounded), composition
+  cells from `composition_cells_at` with the parent offset subtracted, scan
+  cells from the volume with their block ids; a solid card's interior cells
+  culled by the neighbour test (the jar's optimize/visibility rule).
+  `PROJECTOR_DEFAULT_COLOUR` / `PROJECTOR_DEFAULT_TINT`, `ProjectorPlaneCell`,
+  `CellSet::positions` — five tests (125 in all).
+- **Glue** (`support::projector_submit`): the scan branch is the slice-18 loop
+  unchanged; plain/composition cards draw each plane cell as a tinted cube
+  (this package's generated plain-white tile × COL_DEFAULT), or its block
+  model when the plane names a block. Version 0.2.19.
+
+### Deviations (slice-18 deviation 3, updated)
+
+3. **Projector render**: scan volumes draw block models; plain and
+   composition cards now draw their formula planes as COL_DEFAULT tinted
+   cubes (the jar's palette-0 verdict). Per-child **ghost materials** are
+   still not carried (composer GHOST slots empty; `blocked(...)` above), a
+   composition **scan child's** scanned blocks are not carried either
+   (`CompositionChild` holds cards, not volumes), and scanline, grayscale,
+   sound and auto-rotate remain not carried. Planes are per-cell cubes, not
+   the jar's merged untextured strips.
+
+### Red → green
+
+- **Red (unit):** five new tests written first failed to compile
+  (`evidence/rftoolsbuilder/red-projector-formula-compile.log`): `cannot find
+  function projector_plane_cells in this scope`, 7 errors, `TEST_EXIT:101`.
+  Green after the runtime: `125 passed; 0 failed` (was 120).
+- **Red (vision, three frames):** the first formula screenshot showed the
+  projector centred and no planes at all — `draw.cube` had been given
+  **block-unit** coordinates, so each cell drew a 3-texel speck (coloured by
+  the tint, visible once framing widened). The texel fix then drew the volume,
+  but offset boxes sampled **neighbouring atlas sprites** (window-grid faces)
+  because a UV-less face takes the box's own texels — fixed by drawing every
+  cube at 0..16 under a per-cell translate. The rig also mis-framed once
+  (camera at the floor) and the formula leg first sat mid-suite, where its
+  fresh card stole the held-card selection from the scan replay
+  (`Box (Solid) 3x3x3 offset 0 0 0` installed instead of `Scan`); the leg now
+  runs last. The final frame shows the flat purple volume (below).
+
+### In game (0.2.19)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log`:
+
+```
+projector status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector formula load: Projector card loaded: 27 cells
+projector formula status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector formula unload: Projector card taken
+PASS: ... (every earlier phase green on the same run, the formula-plane clause last)
+EXIT:0
+```
+
+Vision: `e2e-projector-formula.png` was opened with the image reader — a flat
+purple-grey volume (the 3x3x3 shell at scale ~1.0) hanging above the projector
+block, top-cropped by the frame, agreeing with the parsed `projecting 27
+cells, offset 4, scale 146, angle 0` readout; `e2e-projector-scan.png` shows
+the stone scan hologram unchanged on the same run. The three defective frames
+above are the record of the texel/UV/rig defects.
+
+Every assertion can fail: `SELFTEST=projector-formula` expects 28 cells and
+ends `FAIL: the projector did not project the formula card's 28 cells:
+Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0`
++ `EXIT:1`; the unmodded control ends `EXIT:1` at the first give.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=projector-formula` | `FAIL: the projector did not project the formula card's 28 cells` + `EXIT:1` | `../rftoolsbuilder-e2e/e2e-projector-formula-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `../rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (slice 5 leg, re-run) | **`PASS`** + `EXIT:0` | `../rftoolsbuilder-e2e/e2e-chunkload.log` |
+
+**Coverage — the projector formula families:**
+
+| family | status | proof |
+|---|---|---|
+| plain formula planes (solid shell, centred, COL_DEFAULT) | **tested** | unit: 26 shell cells, centred, all default material; in game: parsed 27 cells + screenshot read by eye (flat purple volume) agreeing |
+| hollow formula planes (no cull) | **tested** | unit: 98 cells for a hollow 5x5x5 |
+| composition planes (union, interior cull, parent offset subtracted) | **tested** | unit: 42 of 45 cells, the three interior cells named; in game: the composed card still builds 45 in a Builder (same run) |
+| scan palette blocks in the plane rule | **tested** | unit: volume cells carry their block ids; in game: scan hologram unchanged (block-model branch, screenshot) |
+| submit budget cap | **tested** | unit: cap 10 emits 10 |
+| ghost materials per composition child | **not ported** | `blocked(ghostBlock not carried in CompositionChild)` above; composer GHOST slots stay empty |
+| scanline / grayscale / sound / auto-rotate / renderBlockModels toggle | **not ported** | recorded deviations; the tick-carried fields that remain are carried since slice 18 |
+
+### Ladder (0.2.19)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`); compiles/tests forwarded. `BUILD_LOCAL=1`
+only for: the rustfmt applies on the three src files, the `cargo horizon-mod`
+check/build/file-check/fits package steps, and the launcher bundle-game build +
+e2e legs (local bundle export). `HORIZON_SDK_BASE=.../sdk/11cd443/channel` for
+check/fits.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, five new tests first | 7 compile errors, `TEST_EXIT:101` | `red-projector-formula-compile.log` |
+| unit tests | `cargo test --offline` | `125 passed; 0 failed` (was 120) | `sdk-test-projectorformula.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `clippy-projectorformula.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt-projectorformula.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files ...` | `recipe-guard-projectorformula.log` |
+| SDK gate | `cargo horizon-mod check` | 789 API items, `Made for 11cd443.`, exit 0 | `check-projectorformula.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` x2 | `CMP_IDENTICAL`, 178,118 B, sha256 `dec639f1d4329477b78ce0e7f03ec3a5dc12c9994b589581ee6b30934e940e7e` | `build-projectorformula.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.19 (native-mod, format native-1/11cd443.../e59da90..., for 26.3)`, exit 0 | `file-check-fits-projectorformula.log` |
+| fits, the pin | `... --build 11cd4438...` | `11cd443  made for`, exit 0 | same |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (97 entries, runtime byte-identical, skills gate PASS) | — |
+| game build | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | exit 0 | `../rftoolsbuilder-e2e/bundle-game-build-0219.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; projector-formula-selftest and control `EXIT:1`; chunkload `PASS` | `../rftoolsbuilder-e2e/*.log` |
+| slice gate | `check-slice.py rftoolsbuilder --strict` | exit 0 | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-**Family:** the pin-gated re-checks — the card screen (`GuiShapeCard`, gap 7
-rest) and spawn protection (slice 16). Gap lines: *"**The GUI** and the mod's
-own networking (`client/Gui*`, `network/*`)"* (item-screen part still
-`blocked(no item-scoped screen hook at 11cd443)`) and slice 16's
-`blocked(no mayInteract handle at 11cd443)`. Briefs must **not** re-dispatch
-either at 11cd443; each is re-checked against the next pin's surface first —
-an item-scoped screen hook binding text fields to a held stack (assertion:
-open the card screen, set a dimension field, assert the parsed `ctl ui`
-value and the card `/status` reads back, `SELFTEST=cardgui` shifting the
-expected value to `EXIT:1`), and a `mayInteract`-shaped read wired into
-`cell_protected` with the protected phases re-run. Beside them, the projector
-can grow formula-shape drawing (composition/plain cards currently project
-their state but draw no planes — deviation 3 above) if a colour/material
-source is agreed from the jar's ghost-block path. Publishing stays the
-orchestrator's (`Update rftoolsbuilder 0.2.18` on the open PR); no
-registry/PR API call was made by this slice.
+**Family:** composer ghost materials — carry `ghostBlock` per composition child
+so a child's projector planes wear its ghost block (and the Builder's composed
+card records it). Gap lines: slice 18's *"Composer (`ComposerTileEntity`):
+`SLOT_GHOSTS=10` … `updateOutput()` copies each non-empty TAB card, sets its
+modifier and ghost material"* (the ghost slots stay empty today) and this
+slice's `blocked(ghostBlock not carried in CompositionChild)`. Why it fits the
+tier: the same pure-rule + submit shape as slices 18–19 — `CompositionChild`
+gains the ghost block id, the composer stamps it from its ghost slot (or a
+command, as its other selections are), the plane rule names it as the cell's
+palette block, and the submit draws it (block model, as scan cells do; the
+jar's map-colour plane needs a map-colour read the pin does not expose —
+record that part `blocked(...)` if measured absent). Exact in-game assertion:
+compose two child boxes, ghost the second with stone, load the composed card
+in the projector, assert the parsed projecting count (45) **and** a screenshot
+read by eye showing the ghost child's cells as stone against the plain child's
+default planes, with `SELFTEST=ghost` expecting the un-ghosted count to
+`EXIT:1`; the Builder replay of the same card stays 45 placed in the same run.
+Beside it, the pin-gated re-checks stay next-pin only — the card screen
+(`GuiShapeCard`, gap 7 rest, still `blocked(no item-scoped screen hook at
+11cd443)`) and spawn protection (slice 16, still `blocked(no mayInteract
+handle at 11cd443)`); briefs must **not** re-dispatch either at 11cd443.
+Publishing stays the orchestrator's (`Update rftoolsbuilder 0.2.19` on the open
+PR); no registry/PR API call was made by this slice.
