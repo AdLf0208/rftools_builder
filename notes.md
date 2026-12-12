@@ -2026,12 +2026,28 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 ## Publishing
 
 MIT, rank 0. The current artifact is `ports/rftoolsbuilder/rftoolsbuilder.hmod`
-(**180,846 B**, `be12e842cb4198f0dd5e81983436bcb6048e03b18c53861d8e07a8bf0c2b933f`), version **0.2.20** — an **update** of the entry
+(**181,554 B**, `262789576e15bd43f187dd1bc424edba8246dd61bb55c39bfff41c542088f0bf`), version **0.2.21** — an **update** of the entry
 this campaign owns (`Add rftoolsbuilder 0.2.0`, PR #1276, then 0.2.2 merged; 0.2.3 through
-0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.20` and
+0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.21` and
 the body names the superseded PR (#1827). Versions 0.2.11–0.2.14 were verified but stayed
 unpublished; **no registry or PR API call was made by this slice**. Publishing
 still needs the maintainer's approval (ARCHITECTURE.md §8).
+
+**Changelog (0.2.21) — supersedes 0.2.20:**
+
+- **`/rftoolsbuilder charge` and `/rftoolsbuilder energy` are operator-only**
+  (PR #1827 review items 1/5 remainder). Both are registered at gamemaster level 2
+  (`Command::op` with the `CHARGE_DENIED` refusal) and refused again in their
+  handlers through the pure `charge_permitted` rule, exactly as `/replace` already
+  was; before this slice any player could conjure up to the 1,000,000 FE capacity
+  into any Builder. The console still passes. 130 tests (was 129); in game a
+  level-0 LAN guest is refused both commands (parsed `Incorrect argument` windows,
+  its `/status` still answering, the owner's parsed energy readout unchanged)
+  while the owner's own `/charge` fills the buffer and `/energy` reads it back;
+  `SELFTEST=chargeauthz`, the unmodded control and the chunk-load leg re-run
+  (`EXIT:1`/`EXIT:1`/`EXIT:0`). The quarry-skip fix and the `/replace` gate were
+  re-verified by grep and in the same run, untouched. The orchestrator appends
+  0.2.21 to PR #1827; this slice publishes nothing.
 
 **Changelog (0.2.20) — supersedes 0.2.19:**
 
@@ -3834,3 +3850,158 @@ Publishing artifact line above, and re-ran both gates fresh (exit 0, both
 suite forms). `BUILD_LOCAL` was left unset (default, 2026-12-12 ruling);
 no build was needed — the bundle-game build and ladder were the
 predecessor's, re-verified from their logs.
+
+## Slice 21 (0.2.21, 2026-12-12) — op-gate `/charge` and `/energy` (PR #1827 items 1/5 remainder)
+
+The reviewer remainder this slice answers, verbatim from the brief: *"`/rftoolsbuilder
+charge <amount>` … and `/rftoolsbuilder energy` registered `Command::new` — any player
+conjures up to 1,000,000 FE into any Builder. Fix: `Command::op(...,2)` + handler
+permission check. Quarry `Skip(_)` early-return … and replace `Command::op` already
+fixed — re-verify by grep, do not regress."* It was queued behind slice 20 and is a
+review fix, not a new family: no new block, item, recipe or registration. Class
+`content`, tier `deep` as every slice before it; no publishing by this slice (the
+orchestrator appends 0.2.21 to PR #1827).
+
+**Adoption record.** Two predecessor spawns died on provider policy errors. The
+respawn verified the artifacts before touching anything: slot `status` showed no
+rftoolsbuilder job running or waiting (no orphan lease to adopt), the delivered
+`.hmod` was still the verified 0.2.20 bytes (`180,846 B`, `be12e842…b933f`), and
+the manifests already read `0.2.21`. The code, the unit test, the version bump and
+the red log were the predecessor's and are adopted here unchanged in substance;
+every ladder and e2e step below was re-run fresh by this respawn (no step rests on
+the predecessor's logs alone, except the red compile log, which is quoted as the
+red evidence it is).
+
+### Verified first (per-site verdicts, before any edit)
+
+| Site | Verdict |
+|---|---|
+| `/charge` registration (`src/support.rs:3309-3314`) | `Command::op(..., LEVEL_GAMEMASTERS)` + `denied_message(CHARGE_DENIED)` — gated |
+| `/energy` registration (`src/support.rs:3304-3307`) | `Command::op(..., LEVEL_GAMEMASTERS)` + `denied_message(CHARGE_DENIED)` — gated |
+| `/charge` handler (`src/support.rs:3516-3520`) | `charge_permitted(source_permission(...))` refuses before the argument is read — gated |
+| `/energy` handler (`src/support.rs:3503-3507`) | same refusal before the readout — gated |
+| The pure rule (`src/runtime.rs:1465-1478`) | `CHARGE_DENIED` + `charge_permitted` (console `None` allowed; player needs level 2) — the `/replace` shape |
+| Quarry skip (`src/support.rs:2373-2377`) | `Skip(Filtered)` pays the 50 FE skip charge; every other `Skip(_)` returns inert before any drop or write — **unchanged, re-verified** |
+| `/replace` (`src/support.rs:3359-3365`, handler `:4388`) | `Command::op` + `replace_permitted` — **unchanged, re-verified** |
+
+### Red → green
+
+- **Red (unit, the predecessor's, adopted):** the new test written first failed to
+  compile (`evidence/rftoolsbuilder/red-chargeauthz-compile.log`, forwarded,
+  `BUILD_LOCAL` unset): `error[E0425]: cannot find value CHARGE_DENIED`,
+  `cannot find function charge_permitted`, 7 previous errors, `TEST_EXIT:101`.
+- **Green (re-run fresh here):** `cargo test --offline` → `running 130 tests` ·
+  `130 passed; 0 failed` (was 129; `sdk-test-chargeauthz.log`, `TEST_EXIT:0`),
+  including `only_an_operator_may_charge_or_read_a_builders_energy`.
+
+### In game (0.2.21)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the same
+LAN-guest session as the slice-16 `/replace` leg, extended to `/charge` and
+`/energy` against the protected rig's Builder at 20 102 -8:
+
+```
+== REPLACE + CHARGE PERMISSION: a level-0 LAN guest is refused /replace, /charge and /energy; the owner is not ==
+replace (owner): Builder replacement set to minecraft:dirt
+energy (owner, before the guest): Builder at 20 102 -8: energy 934150/1000000 FE, spent 0 FE, …
+guest /status (level 0): Builder at 20 102 -8: no shape card
+guest /replace window: …lsbuilder replace 20 102 -8 minecraft:stone<--[HERE] Incorrect argument for command …
+guest /charge window: … <--[HERE] Incorrect argument for command …
+guest /energy window: …lsbuilder charge 20 102 -8 1000000<--[HERE] Incorrect argument for command …
+energy (owner, after the guest): Builder at 20 102 -8: energy 934150/1000000 FE, spent 0 FE, …  (identical)
+charge (owner): charged Builder at 20 102 -8: 934150 -> 1000000 FE (inserted 65850)
+```
+
+One harness honesty note: the guest-window poll breaks on any refusal pattern in
+the newest chat lines, so the `/charge` window can still show the earlier
+`/replace` refusal; the `/charge` command's own `Incorrect argument` line is
+visible in the `/energy` window capture, and the decisive assertions are parsed:
+no `charged Builder at` line in either guest window, no `energy …/1000000 FE`
+readout to the guest, and the owner's parsed `/energy` line byte-identical before
+and after the guest. Two earlier selftest attempts died with `EXIT:3` (the game
+process was lost under slot load before any verdict — connection error, no
+`FAIL:` line); they were discarded unread as evidence and the leg re-run clean.
+
+Every assertion can fail: `SELFTEST=chargeauthz` expects the guest's `/charge` to
+succeed and ends `FAIL: the level-0 guest did not charge the Builder
+(SELFTEST=chargeauthz expects the ungated behaviour): …` + `EXIT:1`; the unmodded
+control ends `EXIT:1` at the first give. The package leg re-runs every earlier
+phase (recipes, shape, quarry, void, protected/border, energy, filters,
+pump/liquid, movers, shields, chamber, composer/scanner, HUD, hilight, GUI,
+projector formula/ghost) green on the same run, and the chunk-load leg re-runs
+`PASS` + `EXIT:0` on the same bundle game. No screenshot was taken for this leg —
+the claim is chat-text (refusal windows and parsed readouts), stated explicitly
+rather than dressed as a visual check.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=chargeauthz` | `FAIL: the level-0 guest did not charge the Builder (SELFTEST=chargeauthz expects the ungated behaviour)` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chargeauthz-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (re-run) | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chunkload.log` |
+| log gate | `logs=36 ok=36 missing-exit=0 bad-exit=0`, exit 0 | — |
+
+**Coverage — the authorization rows (this slice's three gates, plus the re-verified skip):**
+
+| family | status | proof |
+|---|---|---|
+| `/rftoolsbuilder charge` restricted to operators | **tested** | unit: `only_an_operator_may_charge_or_read_a_builders_energy` (None/0/1/2/4); in game: level-0 guest refused (parsed window, no `charged Builder at`, buffer unchanged), owner `934150 -> 1000000 FE (inserted 65850)` |
+| `/rftoolsbuilder energy` restricted to operators | **tested** | unit: same test; in game: guest refused with no readout line, owner's parsed readout identical before/after the guest and filling via `/charge` |
+| `/rftoolsbuilder replace` gate (re-verified, untouched) | **tested** | unit: `only_an_operator_may_set_the_replacement_block`; in game: same guest session, `Incorrect argument`, owner still sets `minecraft:dirt`, config unchanged |
+| Quarry `Skip(_)` inert early-return (re-verified, untouched) | **tested** | grep `src/support.rs:2373-2377`; in game on the same run: bedrock cell stays bedrock (26 quarried, 1 skipped), border holds 18 stone cells |
+| Handler-side refusal behind the registration gate | **unit-tested** | `charge_permitted`/`replace_permitted` are the handler rules; in game the registration refusal fires first (defence in depth, as slice 16 recorded) |
+
+### Ladder (0.2.21)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `W1-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`). `BUILD_LOCAL` was left **unset** by
+default (test/clippy/fmt forwarded; the e2e legs ran local through
+`build-slot.sh run --step e2e`, a step that is never forwarded); it was set
+scoped only where slices 19–20 scoped it: the `cargo horizon-mod`
+check/build/file-check/fits package steps and `bundle-game.sh` (no such
+subcommand/launcher on the remote runner). `HORIZON_SDK_BASE=.../sdk/11cd443/channel`
+for check/fits. No rustfmt apply was needed (forwarded `--check` clean).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit, adopted) | `cargo test --offline`, the charge test first | `cannot find CHARGE_DENIED / charge_permitted`, 7 errors, `TEST_EXIT:101` | `red-chargeauthz-compile.log` |
+| unit tests | `cargo test --offline` | `130 passed; 0 failed` (was 129) | `sdk-test-chargeauthz.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | `CLIPPY_EXIT:0`, 0 warnings | `clippy-chargeauthz.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt-chargeauthz.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files …` | `recipe-guard-chargeauthz.log` |
+| SDK gate | `cargo horizon-mod check` | 790 API items, `Made for 11cd443.`, `CHECK_EXIT:0` | `check-chargeauthz.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` x2 | `CMP_IDENTICAL`, 181,554 B, sha256 `262789576e15bd43f187dd1bc424edba8246dd61bb55c39bfff41c542088f0bf` | `build-chargeauthz.log`, `build2-chargeauthz.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.21 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `file-check-fits-chargeauthz.log` |
+| fits, the pin | `… --build 11cd4438…` | `11cd443  made for`, exit 0 | same |
+| fits, an older build | `… --build 0b14f8a…` | exit 1 (11 items absent there, `Command::denied_message` among them — expected across the pin move, as slices 16–20) | `sdk-fits-other-chargeauthz.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1** (97 entries, runtime byte-identical, skills gate PASS) | — |
+| game build | `bundle-game.sh` at 11cd443 (`BUILD_LOCAL=1`) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-7b73e257d7ff` | `../_shared/evidence/rftoolsbuilder-e2e/bundle-game-build-0221.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; chargeauthz-selftest and control `EXIT:1`; chunkload `PASS` | `../_shared/evidence/rftoolsbuilder-e2e/*.log` |
+| slice gate | `check-slice.py rftoolsbuilder --strict` | exit 0 | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the jar's map-colour projector planes — still
+`blocked(MapColor id-to-RGB table)` (slice 20's per-part verdict: the pin exposes
+`BlockStates::map_color`, the MapColor *id* 0..61, but no id-to-RGB table in the
+SDK surface or the pin crates). Gap lines: slice 20's verdict above and slice 19's
+`ShapeBlockInfo.getColor` (SUPPORT/default `COL_DEFAULT`, lava and nether-brick
+constants, else the block's MapColor, red map colour keeping `COL_DEFAULT`). Why
+it fits the tier: the same pure-rule + submit shape as slices 19–20 — re-measure
+the pin for an id-to-RGB surface (or derive the table from the prepared 26.3
+resources if one is published there); if present, ghost and scan plane cells tint
+by their block's map colour instead of drawing block models, and the
+`renderBlockModels` toggle's off-state (tinted planes) matches the jar default.
+Exact in-game assertion: the ghosted composition of slice 20 in the projector,
+assert the parsed `projecting 45 cells` readout **and** a screenshot read by eye
+showing the ghost child's cells tinted stone-grey (MapColor stone) against the
+plain child's `COL_DEFAULT` planes, with `SELFTEST=mapcolour` expecting the
+block-model draw to `EXIT:1`; the scan hologram and Builder replay stay 27/45 in
+the same run. Beside it, the pin-gated re-checks stay next-pin only — the card
+screen (`GuiShapeCard`, still `blocked(no item-scoped screen hook at 11cd443)`)
+and spawn protection (still `blocked(no mayInteract handle at 11cd443)`); briefs
+must **not** re-dispatch either at 11cd443. Publishing stays the orchestrator's
+(`Update rftoolsbuilder 0.2.21` on the open PR); no registry/PR API call was made
+by this slice.

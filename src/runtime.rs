@@ -1462,6 +1462,21 @@ pub fn replace_permitted(permission: Option<u8>) -> bool {
     permission.is_none_or(|level| level >= LEVEL_GAMEMASTERS)
 }
 
+/// The answer `/rftoolsbuilder charge` and `/rftoolsbuilder energy` give a
+/// source that may not run them.
+pub const CHARGE_DENIED: &str = "rftoolsbuilder: this command needs permission level 2";
+
+/// Whether a command source with `permission` may charge a Builder or read
+/// its energy buffer. `/rftoolsbuilder charge` conjures FE (up to the
+/// 1,000,000 capacity) into any Builder at caller-chosen coordinates, so it
+/// is an administrative command like `/replace`; `/energy` is its paired
+/// readout and takes the same gate. The console has no player (`None`) and
+/// is always allowed; a player needs [`LEVEL_GAMEMASTERS`].
+#[must_use]
+pub fn charge_permitted(permission: Option<u8>) -> bool {
+    permission.is_none_or(|level| level >= LEVEL_GAMEMASTERS)
+}
+
 impl Shape {
     /// Every shape this slice carries, in the jar's enum order.
     pub const ALL: &'static [Shape] = &[
@@ -4350,6 +4365,26 @@ mod tests {
         assert!(
             REPLACE_DENIED.contains("permission level 2"),
             "the refusal names the level it needs: {REPLACE_DENIED}"
+        );
+    }
+
+    #[test]
+    fn only_an_operator_may_charge_or_read_a_builders_energy() {
+        // `/rftoolsbuilder charge` conjures up to the buffer's capacity in FE
+        // into any Builder at caller-chosen coordinates, and `/energy` is its
+        // paired readout: both are administrative, at the same gamemaster
+        // level as `/replace`. The console (no player) may run them.
+        assert!(charge_permitted(None), "the console has no player");
+        assert!(
+            !charge_permitted(Some(0)),
+            "a survival player conjures no FE"
+        );
+        assert!(!charge_permitted(Some(1)), "below gamemasters");
+        assert!(charge_permitted(Some(2)), "an operator");
+        assert!(charge_permitted(Some(4)), "a server owner");
+        assert!(
+            CHARGE_DENIED.contains("permission level 2"),
+            "the refusal names the level it needs: {CHARGE_DENIED}"
         );
     }
 

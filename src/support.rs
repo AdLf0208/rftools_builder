@@ -27,26 +27,26 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    self, BLOCKS_PER_TICK, BUILDER_CELLS, COMPOSER_TABS, Card, CardKind, CellCharge, CellFacts,
-    ChamberMode, ChamberStatus, ComposerInput, DONT_REMOVE_ME, ENERGY_CAPACITY, ENERGY_MAX_INSERT,
-    EnergyStatus, FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode, FluidFacts, FluidStatus,
-    FluidStep, FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT, GUI_INVENTORY_X,
-    GUI_INVENTORY_Y, GUI_RESTART_RECT, GUI_WIDTH, GuiState, INFUSION_FACTOR, LEVEL_GAMEMASTERS,
-    LOOKUPS_PER_TICK, MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE,
-    MOV_SLOT_FLAGS, MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE,
-    MOVER_HAS_CARD, MOVER_MOVING, MoverStatus, PROJECTOR_DEFAULT_OFFSET_INT,
-    PROJECTOR_DEFAULT_SCALE_INT, PROJECTOR_DEFAULT_TINT, Progress, ProjectorStatus, QUARRY_REPLACE,
-    QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal, RefusalReason,
-    SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF, SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape,
-    ShapeOperation, ShieldMode, Status, SupportStatus, Voiding, adjusted_cost, arrival_flags,
-    arrived, cell_cost, chamber_cost, chamber_line, chamber_plan, composer_children, composer_line,
-    controller_line, energy_line, filter_match, filter_skip_cost, fluid_cost, fluid_line,
-    fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart, gui_slot_positions,
-    mover_available, mover_line, moving_position, power_per_move, projector_line,
-    projector_plane_cells, projector_scale_of_int, projector_step, replace_permitted,
-    scanner_clamp_dimension, scanner_clamp_offset, scanner_line, scanner_progress, shield_line,
-    shield_powered, shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume,
-    source_to_dest, step_delta, tank_after, total_ticks,
+    self, BLOCKS_PER_TICK, BUILDER_CELLS, CHARGE_DENIED, COMPOSER_TABS, Card, CardKind, CellCharge,
+    CellFacts, ChamberMode, ChamberStatus, ComposerInput, DONT_REMOVE_ME, ENERGY_CAPACITY,
+    ENERGY_MAX_INSERT, EnergyStatus, FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode,
+    FluidFacts, FluidStatus, FluidStep, FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT,
+    GUI_INVENTORY_X, GUI_INVENTORY_Y, GUI_RESTART_RECT, GUI_WIDTH, GuiState, INFUSION_FACTOR,
+    LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK, MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST,
+    MOV_SLOT_DONE, MOV_SLOT_FLAGS, MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF,
+    MOVER_CONTROLLER_RECEIVE, MOVER_HAS_CARD, MOVER_MOVING, MoverStatus,
+    PROJECTOR_DEFAULT_OFFSET_INT, PROJECTOR_DEFAULT_SCALE_INT, PROJECTOR_DEFAULT_TINT, Progress,
+    ProjectorStatus, QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal,
+    RefusalReason, SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF, SHIELD_MAX_SIZE,
+    SHIELD_RECEIVE_PER_TICK, Scan, Shape, ShapeOperation, ShieldMode, Status, SupportStatus,
+    Voiding, adjusted_cost, arrival_flags, arrived, cell_cost, chamber_cost, chamber_line,
+    chamber_plan, charge_permitted, composer_children, composer_line, controller_line, energy_line,
+    filter_match, filter_skip_cost, fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at,
+    gui_energy_data, gui_restart, gui_slot_positions, mover_available, mover_line, moving_position,
+    power_per_move, projector_line, projector_plane_cells, projector_scale_of_int, projector_step,
+    replace_permitted, scanner_clamp_dimension, scanner_clamp_offset, scanner_line,
+    scanner_progress, shield_line, shield_powered, shield_rf_per_tick, shield_spike_damage,
+    shield_spike_rf, shield_volume, source_to_dest, step_delta, tank_after, total_ticks,
 };
 
 /// The compound key type, taken from `Tag::String`'s own payload: the API does not re-export the
@@ -3298,12 +3298,20 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
 
     // The energy readout and the charger (a harness addition, as `/status` is: with no GUI
     // and no cable in this package, a player otherwise cannot fill the buffer).
-    event
-        .commands
-        .push(Command::new("rftoolsbuilder energy <pos:block_pos>"));
-    event.commands.push(Command::new(
-        "rftoolsbuilder charge <pos:block_pos> <amount:integer>",
-    ));
+    // Administrative, at gamemaster level like `/replace` below: `charge` conjures FE
+    // into any Builder, so neither usage is offered to a level-0 player at all, and
+    // the handlers refuse again server-side.
+    event.commands.push(
+        Command::op("rftoolsbuilder energy <pos:block_pos>", LEVEL_GAMEMASTERS)
+            .denied_message(CHARGE_DENIED),
+    );
+    event.commands.push(
+        Command::op(
+            "rftoolsbuilder charge <pos:block_pos> <amount:integer>",
+            LEVEL_GAMEMASTERS,
+        )
+        .denied_message(CHARGE_DENIED),
+    );
     // The Builder menu (`GuiBuilder`): opening it is the player's own surface,
     // so only a player source can run it (`write_gui` refuses the console).
     event
@@ -3435,6 +3443,16 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     ));
 }
 
+/// The permission level of a command's source: a player's level, or `None` for
+/// the console (which has no player). The administrative commands (`replace`,
+/// `charge`, `energy`) gate on it in their handlers as well as at registration.
+fn source_permission(host: &dyn ServerHost, event: &RunModCommandEvent<'_>) -> Option<u8> {
+    match &event.source {
+        CommandSource::Player { player, .. } => player.permission_level(host),
+        _ => None,
+    }
+}
+
 /// Their bodies (`run_mod_command`).
 pub(crate) fn on_run_mod_command(
     host: &mut dyn ServerHost,
@@ -3483,6 +3501,10 @@ pub(crate) fn on_run_mod_command(
             Flow::Cancel
         }
         "energy" => {
+            if !charge_permitted(source_permission(host, event)) {
+                feedback(host, CHARGE_DENIED);
+                return Flow::Cancel;
+            }
             let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
                 feedback(host, "usage: /rftoolsbuilder energy <x> <y> <z>");
                 return Flow::Cancel;
@@ -3492,6 +3514,10 @@ pub(crate) fn on_run_mod_command(
             Flow::Cancel
         }
         "charge" => {
+            if !charge_permitted(source_permission(host, event)) {
+                feedback(host, CHARGE_DENIED);
+                return Flow::Cancel;
+            }
             let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
                 feedback(host, "usage: /rftoolsbuilder charge <x> <y> <z> <amount>");
                 return Flow::Cancel;
