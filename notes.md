@@ -2026,12 +2026,29 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 ## Publishing
 
 MIT, rank 0. The current artifact is `ports/rftoolsbuilder/rftoolsbuilder.hmod`
-(**181,554 B**, `262789576e15bd43f187dd1bc424edba8246dd61bb55c39bfff41c542088f0bf`), version **0.2.21** — an **update** of the entry
+(**182,276 B**, `f6040c15ebfae10ff9afd63069581d9ee931932d26315d1df1ea437536d0e600`), version **0.2.22** — an **update** of the entry
 this campaign owns (`Add rftoolsbuilder 0.2.0`, PR #1276, then 0.2.2 merged; 0.2.3 through
-0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.21` and
+0.2.14 verified/staged), so the PR title is `Update rftoolsbuilder 0.2.22` and
 the body names the superseded PR (#1827). Versions 0.2.11–0.2.14 were verified but stayed
 unpublished; **no registry or PR API call was made by this slice**. Publishing
 still needs the maintainer's approval (ARCHITECTURE.md §8).
+
+**Changelog (0.2.22) — supersedes 0.2.21:**
+
+- **`/rftoolsbuilder movercharge`, `/shieldcharge` and `/chambercharge` are operator-only**
+  (PR #1827 review item 5 remainder). All three are registered at gamemaster level 2
+  (`Command::op` with the `CHARGE_DENIED` refusal) and refused again in their handlers
+  through the pure `charge_permitted` rule, exactly as the Builder's `/charge`+`/energy`
+  were in 0.2.21; before this slice any player could conjure FE into a mover controller
+  (100,000), a shield projector (200,000) or a space chamber controller (1,000,000) at
+  caller-chosen coordinates. The console still passes; no behaviour change for operators.
+  132 tests (was 130); in game a level-0 LAN guest is refused all three commands (parsed
+  `Incorrect argument for command` windows, the owner's three parsed readouts byte-identical
+  before and after the guest) while the owner's own charges land at `0 -> 100000 FE
+  (inserted 100000)` each; `SELFTEST=chargegate`, the unmodded control and the chunk-load
+  leg re-run (`EXIT:1`/`EXIT:1`/`EXIT:0`), with the Builder charge/energy, `/replace`,
+  quarry and void legs green in the same run. The orchestrator appends 0.2.22 to PR #1827;
+  this slice publishes nothing.
 
 **Changelog (0.2.21) — supersedes 0.2.20:**
 
@@ -3712,7 +3729,12 @@ GuiShapeCard and spawn protection were not re-dispatched at `11cd443`
    composition cards draw their formula planes as COL_DEFAULT tinted cubes,
    and a composition cell whose winning child carries a ghost block now
    draws that block's model instead (slice 20). `blocked(MapColor
-   id-to-RGB table)` for the jar's default map-colour tinted planes. A
+   id-to-RGB table)` for the jar's default map-colour tinted planes —
+   re-measured in slice 22 (audit-only): the pin exposes only the MapColor
+   *id* (`BlockStates::map_color`), its internal `MAP_COLORS` table is not
+   in the SDK crates, the prepared data's per-state RGB has no mod read
+   route, the internals catalogue is unavailable at this pin, and the
+   texture-average route is not the jar's colour (grass proves it). A
    composition **scan child's** scanned blocks are still not carried
    (`CompositionChild` holds cards, not volumes), ghost solidity does not
    feed the visibility cull, and scanline, grayscale, sound and auto-rotate
@@ -4005,3 +4027,269 @@ and spawn protection (still `blocked(no mayInteract handle at 11cd443)`); briefs
 must **not** re-dispatch either at 11cd443. Publishing stays the orchestrator's
 (`Update rftoolsbuilder 0.2.21` on the open PR); no registry/PR API call was made
 by this slice.
+
+## Slice 22 (audit-only, no version, 2026-12-12) — the map-colour gate re-measured
+
+The gap line this slice answers, verbatim from slice 21's *Next slice* above:
+*"the jar's map-colour projector planes — still `blocked(MapColor id-to-RGB
+table)` (slice 20's per-part verdict: the pin exposes `BlockStates::map_color`,
+the MapColor id 0..61, but no id-to-RGB table in the SDK surface or the pin
+crates)."* Gate first, per part; audit-only complete (the brief's sanctioned
+outcome when the surface is absent). **No code changed, no version bumped**: an
+evidence-only slice is not a version (campaign ruling), and the delivered
+package stays **0.2.21, 181,554 B, sha256
+`262789576e15bd43f187dd1bc424edba8246dd61bb55c39bfff41c542088f0bf`** (re-verified
+on disk). Class `content`, tier `deep` as every slice; GuiShapeCard and spawn
+protection were not re-dispatched at `11cd443` (next-pin re-check only).
+Full measurement log: `../_shared/evidence/rftoolsbuilder/gate-mapcolour.log`.
+
+### The jar's getColor, re-derived exactly (`javap -p -c`, jar 1,054,376 B)
+
+`ShapeBlockInfo.getColor(BlockState)` (bytecode offsets in the gate log):
+
+1. `state == null` → `COL_DEFAULT` (0.5, 0.3, 0.5).
+2. Else the block's `MapColor` is read **per state**: `state.getMapColor(clientLevel, (0,0,0))`;
+   on any exception the fallback is `MapColor.COLOR_RED` — whose own `.col` is then
+   used. **Correction to slice 19's text**: red does not "keep COL_DEFAULT"; it is
+   only the exception fallback colour. (In this port an unknown ghost block already
+   decodes to a null state → palette 0 → `COL_DEFAULT`, matching the setup path.)
+3. Block identity overrides, in order: `minecraft:lava` → `COL_LAVA`
+   (0.83137256, 0.3529412, 0.07058824); `minecraft:nether_bricks`,
+   `nether_brick_fence` or `nether_brick_stairs` → `COL_NETHERBRICK`
+   (0.1764706, 0.09019608, 0.105882354); the mod's SUPPORT block → `COL_DEFAULT`.
+4. Otherwise the colour is the MapColor's `col` bytes over 255 — so a block with
+   MapColor NONE (id 0, col 0) tints black.
+5. Every branch then passes the jar's clamp: per channel, if `c * 1.2 > 1.0` the
+   channel becomes 0.825. All three constants pass unchanged (lava red 0.831 × 1.2
+   = 0.998).
+
+### Per-part verdicts at pin `11cd443` (each route measured, none assumed)
+
+| Part | Verdict | Evidence |
+|---|---|---|
+| SUPPORT/default `COL_DEFAULT` planes | **PASS** (slice 19, unchanged) | palette 0 has no state to colour |
+| State → MapColor id | **PASS** | `BlockStates::map_color(state) -> Option<u8>` (surface handle, doc "the state's MapColor.id, 0 for none"); default state via `BlockStatesHost::block_state_default` |
+| MapColor id → RGB | **`blocked(MapColor id-to-RGB table)`** | surface sweep: the 17 `BlockStates::` handles carry no RGB; the pin's table is `pub const MAP_COLORS: [u32; 62]` in `crates/horizon-items/src/blocks.rs:94` of the pin checkout, with **0 hits** in `ports/_shared/sdk/11cd443/crates/`; `horizon-mod-api` depends on vocab/runtime/core/macros only, never horizon-items; copying the 62 values would bundle a vanilla table (Mojang-data rule), so it is not done |
+| Prepared-data runtime read | **`blocked(no published-data read)`** | `gameplay-facts.json` in the prepared 26.3 root *does* publish per-state RGB (62 distinct values; stone 7368816 = 0x707070), but the surface has no PathBuf/resource-root read method at all (sweep: 0 hits); a hardcoded prepared path is a dev-machine path, not a publishable route |
+| Internals facade | **`blocked(internals catalogue unavailable)`** | the launcher-generated `horizon-internals` facade resolves from `internals.json` in the SDK's `build-data.tar.xz`, which the local channel mirror does not carry (9 files, no build-data). Measured probes in a scratch copy: default-base fetch answers 404 for the signed SDK; channel-base fetch fails `build-data.tar.xz: No such file or directory`. `MAP_COLORS` also carries no `#[point]` marker in the pin source, and 0 campaign ports declare internals |
+| Texture-average tint (`sprite_pixels`) | **rejected (not the jar's colour)** | measured on prepared textures: stone averages 0x7E7E7E (MapColor stone 0x707070), sand 0xDBCFA3 (MapColor 0xF7E9A3), and `grass_block_top` averages **0x939393 greyscale** where MapColor grass is green 0x7FB238 — raw sprite pixels precede biome tint, so this route cannot reproduce `MapColor.col`; shipping it under a map-colour claim would mislabel the colour |
+| Lava / nether-brick constants + clamp | expressible, **not carried** | pure mod constants (above), but reachable only inside the tinted-plane branch that stays blocked for every MapColor block; carrying only the exceptions would ship textured stone beside flat lava planes and still fail the slice's stone-grey proof. Exact values recorded here so the whole rule lands at once when RGB exists |
+| `renderBlockModels` default-off planes (scan/ghost) | **`blocked(MapColor id-to-RGB table)`** | the block-model deviation of slices 18/20 stands; deviation 3 updated |
+
+Map pixel reads do not rescue the route either: they return packed colour ids
+(MapColor id × 4 + shade), never RGB (pin `docs/native-mods.md` contract note).
+
+### In game (recheck of the unchanged 0.2.21 binary, same run)
+
+The full package leg was re-run fresh on a bundle game rebuilt from the
+unchanged sources (`e2e-package-recheck-mapcolour.log`): **PASS + EXIT:0**, with
+the parsed lines the slice's proof names — `projecting 45 cells` (ghost
+composition), `projecting 27 cells` (formula and scan), Builder replay
+`45 placed`, scan replay `27 placed` — all in the same run. Vision, by eye:
+`e2e-projector-ghost.png` shows the flat purple `COL_DEFAULT` face of the plain
+child adjoining the ghost child's **textured stone block faces**, with the
+in-frame chat reading `projecting 45 cells, offset 4, scale 146, angle 0`;
+`e2e-projector-formula.png` shows the flat purple volume with chat
+`projecting 27 cells, offset 4, scale 146, angle 0`. Vision and parsed counts
+agree, and both agree with the recorded deviation: the ghost child's cells wear
+stone *models*, not the jar's stone-grey (0x707070) flat tint, because that tint
+is the blocked part. No `SELFTEST=mapcolour` leg exists: there is no tint
+behaviour to invert in an audit-only slice, and a leg that always fails would
+prove nothing. Two discarded attempts are recorded for honesty: `EXIT:127` (a
+relative script path from the wrong cwd, no verdict) and two `FAIL: the scanner
+block is not registered` runs under an explicit-env/bundle-ctl invocation; the
+green run above used the slice-21 invocation shape (cwd = port, shared ctl
+default). The binary those attempts ran was byte-identical to the green run's.
+
+**Coverage — the map-colour family (this slice):**
+
+| family | status | proof |
+|---|---|---|
+| SUPPORT/default COL_DEFAULT planes | **tested** (unchanged) | recheck run: parsed `projecting 27 cells` + formula screenshot read by eye agreeing |
+| state → MapColor id | **PASS surface, idle** | surface handle quoted above; no consumer until RGB exists |
+| MapColor.col tinted planes (ghost/scan/default-off) | **blocked(MapColor id-to-RGB table)** | gate log routes 2–5, 7; ghost frame shows block models instead |
+| lava / nether-brick constants, ×1.2 clamp, COLOR_RED fallback | **not ported** (recorded exactly) | bytecode table above; behind the blocked plane branch |
+| texture-average substitute | **rejected** | measured averages in the gate log (grass greyscale vs green MapColor) |
+| scan 27 / Builder replay 45 / ghost 45 legs | **tested** (recheck, same run) | parsed lines quoted above |
+
+### Ladder (audit-only: no package step, by design)
+
+| Step | Result | Log |
+|---|---|---|
+| unit tests (forwarded, tree unchanged) | `130 passed; 0 failed`, `TEST_EXIT:0` | `sdk-test-mapcolour.log` |
+| package gate (bytes unchanged) | 1/1, 181,554 B, sha256 `26278957…088f0bf`, runtime byte-identical | — (stdout in slice report) |
+| game build | bundle game rebuilt from unchanged sources, exit 0 | `../rftoolsbuilder-e2e/bundle-game-build-mapcolour.log` |
+| in-game recheck | `PASS` + `EXIT:0` (all prior phases green same run) | `../rftoolsbuilder-e2e/e2e-package-recheck-mapcolour.log` |
+| slice gate + log gate | exit 0, both suite forms (run after this section) | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the jar's map-colour projector planes, re-checked at the **next
+pin only** — the surface to ask for is an id-to-RGB read in the mod API (one
+handle beside `BlockStates::map_color`, or `MAP_COLORS` reaching the SDK
+crates / the internals catalogue with its `build-data` archive present).
+Gap lines: slice 22's verdicts above (`blocked(MapColor id-to-RGB table)`,
+`blocked(no published-data read)`, `blocked(internals catalogue unavailable)`)
+and the exact `getColor` rule recorded there (mod constants + clamp ready to
+land whole). Why it fits the tier: the same pure-rule + submit shape as slices
+19–20 — one pure `getColor` rule in `runtime.rs`, one tint branch in the
+submit. Exact in-game assertion (unchanged from slice 21): slice 20's ghosted
+composition in the projector — parsed `projecting 45 cells` **and** a screenshot
+read by eye showing the ghost child's cells as flat stone-grey (0x707070)
+planes against the plain child's `COL_DEFAULT` planes, vision agreeing with the
+parsed count; `SELFTEST=mapcolour` expecting the block-model draw to `EXIT:1`;
+scan hologram and Builder replay stay 27/45 in the same run. If the next pin
+still lacks the surface, the smallest expressible neighbour in the same family
+is the projector's grayscale toggle (slice-18 gap: *"scanline/grayscale/sound/
+auto-rotate/render-models toggle not ported"*): a `/rftoolsbuilder projector`
+gray selection modulating the plane tint to luminance, proven by a screenshot
+read by eye (grey planes where the formula frame shows purple) with parsed
+`projecting 45 cells` unchanged in the same run. Beside both, the pin-gated
+re-checks stay next-pin only — the card screen (`GuiShapeCard`, still
+`blocked(no item-scoped screen hook at 11cd443)`) and spawn protection (still
+`blocked(no mayInteract handle at 11cd443)`); briefs must **not** re-dispatch
+either at 11cd443. Publishing stays the orchestrator's; this slice made no
+registry/PR API call and changed no package bytes.
+
+## Slice 23 (0.2.22, 2026-12-13) — op-gate mover/shield/chamber charge (PR #1827 item 5 remainder)
+
+The reviewer remainder this slice answers, verbatim from the brief: *"Gate then fix the
+remaining unguarded FE-conjuring commands … movercharge/shieldcharge/chambercharge registered
+`Command::new` unchecked handlers … gate all three with `Command::op(...,2)` + handler
+permission re-check exactly as Builder `/charge`+`/energy` were fixed in 0.2.21."* A review
+fix, not a new family: no new block, item, recipe or registration. Class `content`, tier
+`deep` as every slice before it; no publishing by this slice (the orchestrator appends
+0.2.22 to PR #1827 and rewrites the MR description). Slot `status` first showed no orphan
+rftoolsbuilder lease to adopt. Full gate log:
+`../_shared/evidence/rftoolsbuilder-chargegate/gate-chargegate.log`.
+
+### Gate first (per-site verdicts, before any edit)
+
+| Site | Verdict at 0.2.21 |
+|---|---|
+| `/movercharge` registration (`src/support.rs:3378-3380`) | `Command::new(...)` level 0 — **unguarded** |
+| `/movercharge` handler (`src/support.rs:3610-3614` → `mover_charge` `:4224`) | no permission check before the argument reads — **unguarded** |
+| `/shieldcharge` registration (`src/support.rs:3390-3392`) | `Command::new(...)` level 0 — **unguarded** |
+| `/shieldcharge` handler (`src/support.rs:3625-3644` → `shield_charge` `:5003`) | no permission check — **unguarded** |
+| `/chambercharge` registration (`src/support.rs:3402-3404`) | `Command::new(...)` level 0 — **unguarded** |
+| `/chambercharge` handler (`src/support.rs:3659-3678` → `chamber_charge` `:3986`) | no permission check — **unguarded** |
+| 0.2.21 pattern (`src/support.rs:3304-3314`, handlers `:3503-3520`; `src/runtime.rs:1450,1465-1478`) | `Command::op(..., LEVEL_GAMEMASTERS=2).denied_message(CHARGE_DENIED)` + handler `charge_permitted(source_permission(...))` refusal before any argument is read; console (`None`) passes — **mirrored exactly** |
+| Pin surface (`crates/horizon-mod-vocab/src/command/types.rs:54-68` at `11cd443`) | `Command::op(usage, level)` (level clamped to 4) and `denied_message(text)` present; handler permission via `source_permission` (`src/support.rs`) already used by `/charge` — **gate PASS, no `blocked(<symbol>)`** |
+
+Upstream semantics: there is no upstream Java command for these three — they are this
+package's command surface replacing the jar's GUI/cable charging (slices 10–12), so the
+gate rationale is the 0.2.21 one: an FE-conjuring harness command at caller-chosen
+coordinates is administrative (gamemaster 2), the console still passes.
+
+### Red → green
+
+- **Red (unit, registration):** the new glue test
+  `mover_shield_and_chamber_charge_are_operator_only` written first and run forwarded
+  (`BUILD_LOCAL` unset): `assertion left == right failed: movercharge needs an operator …
+  left: 0, right: 2`, `0 passed; 1 failed`, `TEST_EXIT:101`
+  (`red-chargegate.log` in `../_shared/evidence/rftoolsbuilder-chargegate/`).
+- **Green:** `cargo test --offline` → `running 132 tests` · `132 passed; 0 failed` (was
+  130; +1 runtime `only_an_operator_may_conjure_fe_into_a_mover_shield_or_chamber`,
+  +1 glue registration test) (`sdk-test-chargegate.log`, `TEST_EXIT:0`).
+
+### In game (0.2.22)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the same LAN-guest
+session as slices 16/21, extended with fresh mover controller / shield projector / space
+chamber controller targets at 8/11/14 102 -8 west of the quarry rig:
+
+```
+chargegate before (owner): mover 'Controller at 8 102 -8: 0/100000 FE, 1000 FE/move'; shield 'Shield Projector at 11 102 -8: composed 0 cells, generic, off, 0 hits x 0.0, 0/200000 FE'; chamber 'Space Chamber Controller at 14 102 -8: Copy mode, 0 cells, offset 0 0 0, 0 acted, 0 FE'
+guest /movercharge 8 window: ...lsbuilder movercharge 8 102 -8 100000<--[HERE] Incorrect argument for command …
+guest /chambercharge 14 window: … <--[HERE] Incorrect argument for command …
+chargegate after guest (owner): mover 'Controller at 8 102 -8: 0/100000 FE, 1000 FE/move'; shield 'Shield Projector at 11 102 -8: composed 0 cells, generic, off, 0 hits x 0.0, 0/200000 FE'; chamber 'Space Chamber Controller at 14 102 -8: Copy mode, 0 cells, offset 0 0 0, 0 acted, 0 FE'  (each byte-identical to before)
+chargegate movercharge (owner): charged Mover Controller at 8 102 -8: 0 -> 100000 FE (inserted 100000)
+chargegate shieldcharge (owner): charged Shield Projector at 11 102 -8: 0 -> 100000 FE (inserted 100000)
+chargegate chambercharge (owner): charged Space Chamber Controller at 14 102 -8: 0 -> 100000 FE (inserted 100000)
+```
+
+One harness honesty note, as in slice 21: the guest-window poll breaks on any refusal
+pattern, so a window can still show the previous command's `Incorrect argument` line; the
+decisive assertions are parsed — no `charged … Controller/Projector at` line reached the
+guest for any of the three, each command's own `Incorrect argument for command` refusal is
+in the captured windows, and the owner's three parsed readouts are byte-identical before
+and after the guest. Every assertion can fail: `SELFTEST=chargegate` expects the guest's
+`/movercharge` to succeed and ends `FAIL: the level-0 guest did not charge the mover
+controller (SELFTEST=chargegate expects the ungated behaviour)` + `EXIT:1`; the unmodded
+control ends `EXIT:1` at the first give. The package leg re-runs every earlier phase
+(recipes, shape, quarry, void, protected/border, Builder charge/energy + replace guest
+leg, filters, pump/liquid, movers, shields, chamber, composer/scanner, HUD, hilight, GUI,
+projector formula/ghost) green on the same run, and the chunk-load leg re-runs `PASS` +
+`EXIT:0` on the same bundle game (`native-11cd443-449b641bfcac`). No screenshot was taken
+for this leg — the claim is chat-text (refusal windows and parsed readouts), stated
+explicitly rather than dressed as a visual check. No behaviour change for operators: the
+three owner charges land at the exact parsed deltas above.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=chargegate` | `FAIL: the level-0 guest did not charge the mover controller (SELFTEST=chargegate expects the ungated behaviour)` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chargegate-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (re-run) | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chunkload.log` |
+| log gate | `logs=38 ok=38 missing-exit=0 bad-exit=0`, exit 0 | — |
+
+**Coverage — the authorization rows (this slice's three gates):**
+
+| family | status | proof |
+|---|---|---|
+| `/rftoolsbuilder movercharge` restricted to operators | **tested** | unit: `mover_shield_and_chamber_charge_are_operator_only` (registration level 2 + refusal) and `only_an_operator_may_conjure_fe_into_a_mover_shield_or_chamber` (None/0/1/2/4); in game: level-0 guest refused (`Incorrect argument for command`, no `charged Mover Controller at`), owner's parsed `0/100000 FE` readout byte-identical after the guest, owner `0 -> 100000 FE (inserted 100000)` |
+| `/rftoolsbuilder shieldcharge` restricted to operators | **tested** | same unit tests; in game: guest refused (no `charged Shield Projector at`), owner readout `0/200000 FE` byte-identical, owner `0 -> 100000 FE (inserted 100000)` |
+| `/rftoolsbuilder chambercharge` restricted to operators | **tested** | same unit tests; in game: guest refused (no `charged Space Chamber Controller at`), owner readout `0 FE` byte-identical, owner `0 -> 100000 FE (inserted 100000)` |
+| Handler-side refusal behind the registration gate | **unit-tested** | `charge_permitted` is the handler rule for all three (mirroring `/charge`); in game the registration refusal fires first (defence in depth, as slices 16/21 recorded) |
+| Builder `/charge`+`/energy`, `/replace`, quarry-skip (regressions, untouched) | **tested** | same guest session in the same run: guest refused all three, owner charge to 1000000 FE; quarry/void/protected phases green in the package leg |
+
+### Ladder (0.2.22)
+
+Every Rust step ran through `ports/tools/build-slot.sh` (job `chargegate-rftoolsbuilder`,
+`CARGO_INCREMENTAL=0`, no `--target-dir`). `BUILD_LOCAL` was left **unset** (forwarded to
+the remote runner) for test, clippy and fmt; it was set scoped-local only for the steps
+the remote runner cannot run — `cargo horizon-mod` check/build/file-check/fits and
+`bundle-game.sh` (no such subcommand/launcher there) — and the e2e legs ran local through
+the slot's `e2e` step. `HORIZON_SDK_BASE=.../sdk/11cd443/channel` for check/fits.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, the registration test first, forwarded | `movercharge needs an operator … left: 0, right: 2`, `TEST_EXIT:101` | `red-chargegate.log` |
+| unit tests | `cargo test --offline` | `132 passed; 0 failed` (was 130) | `sdk-test-chargegate.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `clippy-chargegate.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0` | `fmt-chargegate.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files …` | `recipe-guard-chargegate.log` |
+| SDK gate | `cargo horizon-mod check` | 791 API items, `Made for 11cd443.`, `CHECK_EXIT:0` | `check-chargegate.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` x2 | `CMP_IDENTICAL`, 182,276 B, sha256 `f6040c15ebfae10ff9afd63069581d9ee931932d26315d1df1ea437536d0e600` | `build-chargegate.log`, `build2-chargegate.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.22 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `file-check-fits-chargegate.log` |
+| fits, the pin | `… --build 11cd4438…` | `11cd443  made for`, exit 0 | same |
+| fits, an older build | `… --build 0b14f8a…` | exit 1 (12 items absent there, `Command::denied_message` among them — expected across the pin move, as slices 16–21) | `sdk-fits-other-chargegate.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | (re-run after this section; receipt tied to digest+pin in the report) | `verify-package-chargegate.log` |
+| game build | `bundle-game.sh` at 11cd443 (scoped-local) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-449b641bfcac` | `bundle-game-build-chargegate.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; chargegate-selftest and control `EXIT:1`; chunkload `PASS` | `../_shared/evidence/rftoolsbuilder-e2e/*.log` |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict`, `check-e2e-logs.py rftoolsbuilder-e2e --strict` | exit 0, both (run after this section) | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+
+## Next slice
+
+**Family:** (a) the projector grayscale toggle (slice-18 gap, named in slice 22's *Next
+slice* as the smallest expressible neighbour in the map-colour family): a
+`/rftoolsbuilder projector gray` selection modulating the plane tint to luminance, proven
+by a screenshot read by eye (grey planes where the formula frame shows purple) with parsed
+`projecting 45 cells` unchanged in the same run; or (b) the map-colour planes re-checked at
+the **next pin only** (`blocked(MapColor id-to-RGB table)` at `11cd443`, slice 22). Gap
+lines: slice 22's verdicts and slice 18's *"scanline/grayscale/sound/auto-rotate/
+render-models toggle not ported"*. Why it fits the tier: the same pure-rule + submit shape
+as slices 19–20 — one pure luminance rule in `runtime.rs`, one tint branch in the submit.
+Exact in-game assertion: slice 19's formula frame with the gray selection on — parsed
+`projecting 27 cells` **and** a screenshot read by eye showing grey plane cubes where the
+purple `COL_DEFAULT` cubes show with it off, vision agreeing with the parsed count, scan
+hologram and Builder replay unchanged (27/45) in the same run; slice 20's ghost leg stays
+`projecting 45 cells`. Beside both, the pin-gated re-checks stay next-pin only — the card
+screen (`GuiShapeCard`, still `blocked(no item-scoped screen hook at 11cd443)`) and spawn
+protection (still `blocked(no mayInteract handle at 11cd443)`); briefs must **not**
+re-dispatch either at `11cd443`. Publishing stays the orchestrator's (`Update
+rftoolsbuilder 0.2.22` appended to PR #1827); this slice made no registry/PR API call.

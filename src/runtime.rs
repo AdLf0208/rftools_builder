@@ -1470,8 +1470,11 @@ pub const CHARGE_DENIED: &str = "rftoolsbuilder: this command needs permission l
 /// its energy buffer. `/rftoolsbuilder charge` conjures FE (up to the
 /// 1,000,000 capacity) into any Builder at caller-chosen coordinates, so it
 /// is an administrative command like `/replace`; `/energy` is its paired
-/// readout and takes the same gate. The console has no player (`None`) and
-/// is always allowed; a player needs [`LEVEL_GAMEMASTERS`].
+/// readout and takes the same gate. `/movercharge`, `/shieldcharge` and
+/// `/chambercharge` conjure into the mover controller, shield projector and
+/// space chamber buffers the same way and reuse this gate. The console has
+/// no player (`None`) and is always allowed; a player needs
+/// [`LEVEL_GAMEMASTERS`].
 #[must_use]
 pub fn charge_permitted(permission: Option<u8>) -> bool {
     permission.is_none_or(|level| level >= LEVEL_GAMEMASTERS)
@@ -4386,6 +4389,21 @@ mod tests {
             CHARGE_DENIED.contains("permission level 2"),
             "the refusal names the level it needs: {CHARGE_DENIED}"
         );
+    }
+
+    #[test]
+    fn only_an_operator_may_conjure_fe_into_a_mover_shield_or_chamber() {
+        // `/movercharge`, `/shieldcharge` and `/chambercharge` fill a remote
+        // buffer at caller-chosen coordinates exactly like `/charge`, so
+        // they take the same gamemaster gate and the same refusal.
+        assert!(charge_permitted(None), "the console has no player");
+        assert!(
+            !charge_permitted(Some(0)),
+            "a survival player conjures no FE into a mover, shield or chamber"
+        );
+        assert!(!charge_permitted(Some(1)), "below gamemasters");
+        assert!(charge_permitted(Some(2)), "an operator");
+        assert!(charge_permitted(Some(4)), "a server owner");
     }
 
     #[test]

@@ -3375,9 +3375,16 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event
         .commands
         .push(Command::new("rftoolsbuilder moverstatus <pos:block_pos>"));
-    event.commands.push(Command::new(
-        "rftoolsbuilder movercharge <pos:block_pos> <amount:integer>",
-    ));
+    // The three FE chargers conjure into a remote buffer at caller-chosen
+    // coordinates, like `/charge` above: administrative, at gamemaster level,
+    // and refused again in their handlers.
+    event.commands.push(
+        Command::op(
+            "rftoolsbuilder movercharge <pos:block_pos> <amount:integer>",
+            LEVEL_GAMEMASTERS,
+        )
+        .denied_message(CHARGE_DENIED),
+    );
 
     // The shields. The jar composes a volume by scanning template blocks in a
     // GUI; this package writes the centre and radius from a command.
@@ -3387,9 +3394,13 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsbuilder shieldmode <pos:block_pos> <mode:word>",
     ));
-    event.commands.push(Command::new(
-        "rftoolsbuilder shieldcharge <pos:block_pos> <amount:integer>",
-    ));
+    event.commands.push(
+        Command::op(
+            "rftoolsbuilder shieldcharge <pos:block_pos> <amount:integer>",
+            LEVEL_GAMEMASTERS,
+        )
+        .denied_message(CHARGE_DENIED),
+    );
     event
         .commands
         .push(Command::new("rftoolsbuilder shieldstatus <pos:block_pos>"));
@@ -3399,9 +3410,13 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsbuilder chamber <controller:block_pos> <source:block_pos> <dest:block_pos> <mode:word>",
     ));
-    event.commands.push(Command::new(
-        "rftoolsbuilder chambercharge <pos:block_pos> <amount:integer>",
-    ));
+    event.commands.push(
+        Command::op(
+            "rftoolsbuilder chambercharge <pos:block_pos> <amount:integer>",
+            LEVEL_GAMEMASTERS,
+        )
+        .denied_message(CHARGE_DENIED),
+    );
     event
         .commands
         .push(Command::new("rftoolsbuilder chamberstatus <pos:block_pos>"));
@@ -3445,7 +3460,8 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
 
 /// The permission level of a command's source: a player's level, or `None` for
 /// the console (which has no player). The administrative commands (`replace`,
-/// `charge`, `energy`) gate on it in their handlers as well as at registration.
+/// `charge`, `energy`, `movercharge`, `shieldcharge`, `chambercharge`) gate on
+/// it in their handlers as well as at registration.
 fn source_permission(host: &dyn ServerHost, event: &RunModCommandEvent<'_>) -> Option<u8> {
     match &event.source {
         CommandSource::Player { player, .. } => player.permission_level(host),
@@ -3608,6 +3624,10 @@ pub(crate) fn on_run_mod_command(
             Flow::Cancel
         }
         "movercharge" => {
+            if !charge_permitted(source_permission(host, event)) {
+                feedback(host, CHARGE_DENIED);
+                return Flow::Cancel;
+            }
             let line = mover_charge(host, event);
             feedback(host, &line);
             Flow::Cancel
@@ -3623,6 +3643,10 @@ pub(crate) fn on_run_mod_command(
             Flow::Cancel
         }
         "shieldcharge" => {
+            if !charge_permitted(source_permission(host, event)) {
+                feedback(host, CHARGE_DENIED);
+                return Flow::Cancel;
+            }
             let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
                 feedback(
                     host,
@@ -3657,6 +3681,10 @@ pub(crate) fn on_run_mod_command(
             Flow::Cancel
         }
         "chambercharge" => {
+            if !charge_permitted(source_permission(host, event)) {
+                feedback(host, CHARGE_DENIED);
+                return Flow::Cancel;
+            }
             let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
                 feedback(
                     host,
@@ -6189,6 +6217,38 @@ fn projector_status(host: &dyn Host, pos: [i32; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mover_shield_and_chamber_charge_are_operator_only() {
+        // `movercharge`, `shieldcharge` and `chambercharge` conjure FE into a
+        // remote buffer at caller-chosen coordinates, exactly like the
+        // Builder's `/charge`: all three register at gamemaster level with
+        // the shared refusal, mirroring the 0.2.21 `/charge` fix.
+        let mut commands = Vec::new();
+        {
+            let mut event = RegisterCommandsEvent {
+                commands: &mut commands,
+            };
+            on_register_commands(&mut event);
+        }
+        for name in ["movercharge", "shieldcharge", "chambercharge"] {
+            let usage = format!("rftoolsbuilder {name} ");
+            let command = commands
+                .iter()
+                .find(|command| command.usage.starts_with(&usage))
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            assert_eq!(
+                command.level, LEVEL_GAMEMASTERS,
+                "{name} needs an operator: {}",
+                command.usage
+            );
+            assert_eq!(
+                command.denied.as_deref(),
+                Some(CHARGE_DENIED),
+                "{name} answers below gamemasters with the charge refusal"
+            );
+        }
+    }
 
     #[test]
     fn a_component_round_trips_a_card() {

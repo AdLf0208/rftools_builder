@@ -94,7 +94,9 @@
 # formula card projects 27, so that run MUST end in `FAIL:` too. SELFTEST=ghost expects
 # the composer's ghost stamp to name dirt where it stamps stone, so that run MUST end
 # in `FAIL:` too. SELFTEST=chargeauthz expects the level-0 guest's /charge to succeed
-# (the ungated behaviour), so that run MUST end in `FAIL:` too.
+# (the ungated behaviour), so that run MUST end in `FAIL:` too. SELFTEST=chargegate
+# expects the level-0 guest's /movercharge to succeed (the ungated behaviour), so
+# that run MUST end in `FAIL:` too.
 #
 # The mod is one flat `.hmod` the launcher compiles into the game, so GAME must
 # name a game the launcher built with it. The Builder's recipe needs
@@ -993,6 +995,96 @@ done
 echo "guest /status (level 0): ${GUEST_STATUS:-<none>}"
 [ -n "$GUEST_STATUS" ] \
     || fail "the level-0 guest cannot run /status, so a refusal below would prove nothing"
+# The three target chargers (0.2.22): /movercharge, /shieldcharge and
+# /chambercharge conjure FE into a remote buffer exactly like /charge, so
+# they take the same gamemaster gate (Command::op + handler re-check). Fresh
+# targets west of the quarry rig, on stone; the owner's parsed readouts are
+# captured before the guest and must be byte-identical after its attempts,
+# then the owner's own charges land at the exact parsed deltas.
+CGY=102; CGX=$((QX - 12)); CGZ=$QZ
+CG_MOV=$CGX; CG_SH=$((CGX + 3)); CG_CH=$((CGX + 6))
+for cgx in $CG_MOV $CG_SH $CG_CH; do
+    ctl setblock "$cgx" $((CGY - 1)) "$CGZ" minecraft:stone >/dev/null
+done
+ctl setblock "$CG_MOV" "$CGY" "$CGZ" rftoolsbuilder:mover_controller >/dev/null
+ctl setblock "$CG_SH" "$CGY" "$CGZ" rftoolsbuilder:shield_projector >/dev/null
+ctl setblock "$CG_CH" "$CGY" "$CGZ" rftoolsbuilder:space_chamber_controller >/dev/null
+ctl wait 12 >/dev/null
+[ "$(block_name "$CG_MOV" "$CGY" "$CGZ")" = "rftoolsbuilder:mover_controller" ] \
+    || fail "the chargegate mover controller did not load"
+[ "$(block_name "$CG_SH" "$CGY" "$CGZ")" = "rftoolsbuilder:shield_projector" ] \
+    || fail "the chargegate shield projector did not load"
+[ "$(block_name "$CG_CH" "$CGY" "$CGZ")" = "rftoolsbuilder:space_chamber_controller" ] \
+    || fail "the chargegate chamber controller did not load"
+cg_read() { # cg_read <subcommand> <x> <pattern> [amount]
+    local i out=""
+    for i in 1 2 3 4 5; do
+        if [ $# -ge 4 ]; then mod "$1" "$2" "$CGY" "$CGZ" "$4"; else mod "$1" "$2" "$CGY" "$CGZ"; fi
+        out=$(ctl messages 20 | jq -r '.chat[]?' | grep -E "$3" | head -1 || true)
+        [ -n "$out" ] && { echo "$out"; return 0; }
+        ctl wait 5 >/dev/null
+    done
+    echo "$out"
+}
+cg_mov_before=$(cg_read moverstatus "$CG_MOV" "^Controller at $CG_MOV $CGY $CGZ:")
+cg_sh_before=$(cg_read shieldstatus "$CG_SH" "^Shield Projector at $CG_SH $CGY $CGZ:")
+cg_ch_before=$(cg_read chamberstatus "$CG_CH" "^Space Chamber Controller at $CG_CH $CGY $CGZ:")
+echo "chargegate before (owner): mover '$cg_mov_before'; shield '$cg_sh_before'; chamber '$cg_ch_before'"
+echo "$cg_mov_before" | grep -q ": 0/100000 FE," || fail "the mover controller did not read back at 0 FE: $cg_mov_before"
+echo "$cg_sh_before" | grep -q "0/200000 FE" || fail "the shield projector did not read back at 0 FE: $cg_sh_before"
+echo "$cg_ch_before" | grep -qE ", 0 FE$" || fail "the chamber controller did not read back at 0 FE: $cg_ch_before"
+for cg_cmd in "movercharge $CG_MOV" "shieldcharge $CG_SH" "chambercharge $CG_CH"; do
+    # shellcheck disable=SC2086
+    gctl chat "/rftoolsbuilder $cg_cmd $CGY $CGZ 100000" >/dev/null
+    cg_window=""
+    for _ in $(seq 1 20); do
+        cg_window=$(gctl messages 6 | jq -r '.chat[]?' || true)
+        grep -qiE 'unknown or incomplete command|incorrect argument|permission level 2|needs permission|charged (Mover|Shield|Space)' <<<"$cg_window" && break
+        sleep 1
+    done
+    echo "guest /$cg_cmd window: $(tr '\n' ' ' <<<"$cg_window")"
+    case "$cg_cmd" in
+        movercharge*)
+            if [ "$SELFTEST" = chargegate ]; then
+                grep -q "charged Mover Controller at" <<<"$cg_window" \
+                    || fail "the level-0 guest did not charge the mover controller (SELFTEST=chargegate expects the ungated behaviour): $cg_window"
+                continue
+            fi
+            grep -q "charged Mover Controller at" <<<"$cg_window" \
+                && fail "a level-0 guest charged the mover controller: $cg_window"
+            ;;
+        shieldcharge*)
+            grep -q "charged Shield Projector at" <<<"$cg_window" \
+                && fail "a level-0 guest charged the shield projector: $cg_window"
+            ;;
+        chambercharge*)
+            grep -q "charged Space Chamber Controller at" <<<"$cg_window" \
+                && fail "a level-0 guest charged the chamber controller: $cg_window"
+            ;;
+    esac
+    grep -qiE 'unknown or incomplete command|incorrect argument|permission level 2|needs permission' <<<"$cg_window" \
+        || fail "a level-0 guest was not refused /$cg_cmd: $cg_window"
+done
+cg_mov_after=$(cg_read moverstatus "$CG_MOV" "^Controller at $CG_MOV $CGY $CGZ:")
+cg_sh_after=$(cg_read shieldstatus "$CG_SH" "^Shield Projector at $CG_SH $CGY $CGZ:")
+cg_ch_after=$(cg_read chamberstatus "$CG_CH" "^Space Chamber Controller at $CG_CH $CGY $CGZ:")
+echo "chargegate after guest (owner): mover '$cg_mov_after'; shield '$cg_sh_after'; chamber '$cg_ch_after'"
+[ "$cg_mov_after" = "$cg_mov_before" ] || fail "the guest's /movercharge changed the controller buffer: before '$cg_mov_before' after '$cg_mov_after'"
+[ "$cg_sh_after" = "$cg_sh_before" ] || fail "the guest's /shieldcharge changed the projector buffer: before '$cg_sh_before' after '$cg_sh_after'"
+[ "$cg_ch_after" = "$cg_ch_before" ] || fail "the guest's /chambercharge changed the chamber buffer: before '$cg_ch_before' after '$cg_ch_after'"
+cg_mov_owner=$(cg_read movercharge "$CG_MOV" "^charged Mover Controller at $CG_MOV $CGY $CGZ:" 100000)
+echo "chargegate movercharge (owner): $cg_mov_owner"
+echo "$cg_mov_owner" | grep -q ": 0 -> 100000 FE (inserted 100000)" || fail "the owner's movercharge did not land exactly 100000 FE: $cg_mov_owner"
+cg_sh_owner=$(cg_read shieldcharge "$CG_SH" "^charged Shield Projector at $CG_SH $CGY $CGZ:" 100000)
+echo "chargegate shieldcharge (owner): $cg_sh_owner"
+echo "$cg_sh_owner" | grep -q ": 0 -> 100000 FE (inserted 100000)" || fail "the owner's shieldcharge did not land exactly 100000 FE: $cg_sh_owner"
+cg_ch_owner=$(cg_read chambercharge "$CG_CH" "^charged Space Chamber Controller at $CG_CH $CGY $CGZ:" 100000)
+echo "chargegate chambercharge (owner): $cg_ch_owner"
+echo "$cg_ch_owner" | grep -q ": 0 -> 100000 FE (inserted 100000)" || fail "the owner's chambercharge did not land exactly 100000 FE: $cg_ch_owner"
+for cgx in $CG_MOV $CG_SH $CG_CH; do
+    ctl setblock "$cgx" "$CGY" "$CGZ" minecraft:air >/dev/null
+done
+ctl wait 6 >/dev/null
 gctl chat "/rftoolsbuilder replace $QX $QY $QZ minecraft:stone" >/dev/null
 GUEST_WINDOW=""
 for _ in $(seq 1 20); do
