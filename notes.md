@@ -3469,7 +3469,7 @@ first give; the idle refusals are parsed strings, not absent errors.
 | FE exactness | **tested** | scan replay spent 13500, composition spent 22500 (500/cell); the three blocks themselves consume none in jar 7.0.8 (gate record) |
 | composer recipe | **tested** | `craft_check.py`: crafts composer, ingredients consumed, stick control empty |
 | scanner/projector recipes | **not ported** | name `rftoolsbase:infused_diamond`, absent from the sibling port — dropped as dead data |
-| FILTER/MODIFIER/GHOST slots, redstone ops, GUIs, world ScanDataManager, scanline/grayscale/sound/auto-rotate | **not ported** (grayscale since carried — slice 24) | recorded deviations above; slots declared at the jar's counts and left empty |
+| FILTER/MODIFIER/GHOST slots, redstone ops, GUIs, world ScanDataManager, scanline/grayscale/sound/auto-rotate | **not ported** (grayscale since carried — slice 24; auto-rotate since carried — slice 25) | recorded deviations above; slots declared at the jar's counts and left empty |
 
 ### Ladder (0.2.18)
 
@@ -3615,7 +3615,7 @@ Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0`
 | scan palette blocks in the plane rule | **tested** | unit: volume cells carry their block ids; in game: scan hologram unchanged (block-model branch, screenshot) |
 | submit budget cap | **tested** | unit: cap 10 emits 10 |
 | ghost materials per composition child | **not ported** | `blocked(ghostBlock not carried in CompositionChild)` above; composer GHOST slots stay empty |
-| scanline / grayscale / sound / auto-rotate / renderBlockModels toggle | **not ported** (grayscale since carried — slice 24) | recorded deviations; the tick-carried fields that remain are carried since slice 18 |
+| scanline / grayscale / sound / auto-rotate / renderBlockModels toggle | **not ported** (grayscale since carried — slice 24; auto-rotate since carried — slice 25) | recorded deviations; the tick-carried fields that remain are carried since slice 18 |
 
 ### Ladder (0.2.19)
 
@@ -4370,7 +4370,7 @@ rerun passed the phase); no assertion was weakened.
 | Grey COL_DEFAULT planes in game | **tested** | parsed 27 cells + screenshot read by eye (grey volume where the off-frame shows purple) + pixel counts (63,848 purple → 1,890, 74,379 grey in the box); `SELFTEST=grayscale` `EXIT:1` |
 | Scan/ghost block-model cells under grayscale | **not ported (jar-consistent)** | the jar's `renderBlockModels` path ignores the flag; those cells draw block models here unchanged in the same run (scan 27, ghost 45 parsed) |
 | Per-block MapColor planes (coloured or greyscaled) | **blocked(MapColor id-to-RGB table)** | slice 22 verdict, unchanged at 11cd443; next-pin recheck only |
-| scanline / sound / auto-rotate / renderBlockModels toggles | **not ported** | slice 18 gap, remainder; next-slice candidates below |
+| scanline / sound / auto-rotate / renderBlockModels toggles | **not ported** (auto-rotate since carried — slice 25) | slice 18 gap, remainder; next-slice candidates below |
 
 ### Ladder (0.2.23)
 
@@ -4433,3 +4433,216 @@ greyscale there included), and the card screen (`GuiShapeCard`, still
 `blocked(no mayInteract handle at 11cd443)`) stay next-pin only; briefs must **not**
 re-dispatch any of those at `11cd443`. Publishing stays the orchestrator's (`Update
 rftoolsbuilder 0.2.23` appended to PR #1827); this slice made no registry/PR API call.
+
+## Slice 25 (0.2.24, 2026-12-14) — the projector auto-rotate toggle
+
+The family this slice answers, verbatim from slice 24's *Next slice* (a) and slice 18's
+gap: *"scanline/grayscale/sound/auto-rotate/render-models toggle not ported"* — the
+auto-rotate part, the next toggle in that family and the same shape as slice 24: a saved
+bool on the projector, a command mirroring `on|off|grayon`, fed by the existing tick and
+read back through the byte-stable `projectorstatus` line. Map-colour planes stay
+`blocked(MapColor id-to-RGB table)` at `11cd443` (slice 22, next-pin recheck only, not
+attempted here); scanline, sound and render-models toggles are not this slice. Class
+`content`, tier `deep` as every slice before it. No publishing by this slice (the
+orchestrator appends 0.2.24 to PR #1827). Slot `status` first showed no orphan
+rftoolsbuilder lease to adopt. Full gate log:
+`../_shared/evidence/rftoolsbuilder-autorotate/gate-autorotate.log`.
+
+### Gate first (per part, before any edit)
+
+| Part | Jar facts | Pin verdict at 11cd443 |
+|---|---|---|
+| Toggle field | `ProjectorTileEntity.autoRotate` (`private boolean`, slot #135), constructor default **false** (bytecode 73-75); GUI `PARAM_AUTO` = `Key<Boolean>("auto")`, applied in `applySettings` (set field when it differs) | **PASS** — a `bool` in `ProjState` + NBT key `"rot"` (below) rides the existing saved-compound + `hud_sync` path; absent = default false |
+| Saved key / default | Saved as NBT boolean **`"rot"`** in `saveAdditional` and the client-data pair, read back with `getBoolean("rot")` and no contains-guard, so absent reads false; the angle itself saves as float `"angle"` | **PASS** — `K_PROJ_AUTOROTATE = "rot"` in `ProjState` (the jar's own key, as slice 24 used `"grayscale"`) |
+| Toggle submit path | **No opcode exists for auto-rotate**: `ProjectorOpcode` is exactly NONE/ON/OFF/SCAN/OFFSET/ROT/SCALE/GRAYON/GRAYOFF — ROT is the manual angle opcode. The toggle is GUI-only (`PARAM_AUTO`) | **PASS by command** (grayon precedent) — `/rftoolsbuilder projector <pos> rotateon\|rotateoff` idempotent set + `hud_sync`, replies `Projector auto-rotate on/off` |
+| Tick advance (the rule) | **`tickClient`** (not `tickServer`, which is redstone + `updateProjecting` only): if on, `angle += 1.0f`; if `angle >= 360.0f`, `angle = 0.0f` — a reset to zero, not a modulo, and no projecting/active gate | **PASS via the existing server projector tick** — see deviation 1. Pure rule `runtime::projector_angle_tick`: on → `angle+1`, `>=360` → `0`; off → the destination chase |
+| Manual-angle interaction | GUI `PARAM_ANGLE` calls `setAngleInt` (overwrites the base on the next sync); the ROT opcode steps `getAngleInt()` one unit toward its value; OFFSET/SCALE arms are independent | **PASS** — while on, the advance replaces the destination chase (deviation 2); offset/scale stepping is untouched in both states |
+| Submit angle | `ProjectorRenderer.render` passes `getAngle()` into `renderShapeInWorld` (its `rotateY(angle)` pose) | **PASS (unchanged surface)** — `projector_submit` already rotates by the synced saved angle; the tick's advance reaches it through `hud_sync` exactly as the destination steps did since slice 18 |
+
+Deviations (recorded, both forced by the port's single-angle shape):
+
+1. **Side and persistence.** The jar advances only its *client* copy: the
+   server angle stays at the manual value, and the client advance is
+   overwritten on the next server sync. This port keeps one saved angle
+   (slice 18 already reified the opcode steps server-side), so the tick
+   advances the saved angle server-side and `hud_sync` carries it to the
+   submit. The pin does offer `block_entity_client_tick`, but it is a listen
+   hook whose entity data is read only, so it cannot write the advancing
+   angle — and a client-only advance would be invisible to the server-side
+   `projectorstatus` readout this slice proves. The advance is likewise
+   ungated by projecting, as the jar's `tickClient` is.
+2. **Manual destination while on.** Chase-then-advance would net to a
+   standstill at the destination, so while auto-rotate is on the advance
+   replaces the chase (the jar's client advance is likewise independent of
+   the manual ROT/GUI angle, which only re-bases it). `rotateoff` re-bases
+   the destination on the angle reached, so off holds the angle steady —
+   where the jar's client copy stops — until a new
+   `/rftoolsbuilder projectoradjust angle` destination is set, when the
+   chase resumes from there.
+
+### Red → green
+
+- **Red (unit):** three runtime tests (`auto_rotate_advances_the_angle_one_degree_a_tick_and_wraps_at_360`,
+  `auto_rotate_off_holds_the_angle_and_chases_the_destination`,
+  `auto_rotate_on_does_not_chase_the_manual_destination`) and one glue test
+  (`the_projector_autorotate_toggle_defaults_off_and_round_trips`) written
+  first failed to compile forwarded: `cannot find function projector_angle_tick`
+  x12, `no field auto_rotate on type ProjState` x4, 16 errors, `TEST_EXIT:101`
+  (`../_shared/evidence/rftoolsbuilder-autorotate/red-autorotate-compile.log`).
+- **Green:** `cargo test --offline` → `running 141 tests` ·
+  `141 passed; 0 failed` (was 137) (`sdk-test.log`, `TEST_EXIT:0`).
+
+### In game (0.2.24)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the
+slice-19 formula leg, extended in place after the slice-24 grayscale leg
+(same loaded plain card, same projector):
+
+```
+projector rotateon: Projector auto-rotate on
+projector rotateon status A: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 20
+projector rotateon status B: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 48
+projector rotateoff: Projector auto-rotate off
+projector rotateoff status A: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 56
+projector rotateoff status B: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 56
+projector angle destination: Projector angle destination 0
+projector angle restored status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+```
+
+The parsed angle advances between the two on-reads (20 → 48 over the wait,
+at `projecting 27 cells` in both) and holds byte-identical between the two
+off-reads (56 → 56); setting the manual destination 0 then chases it back to
+`angle 0` for the ghost leg, which still reads `projecting 45 cells, offset
+4, scale 146, angle 0`. Grayon/grayoff (purple 63,848 → 1,890 pixels, 74,379
+grey in the box), the scan replay (27), ghost (45), chargegate, quarry, void
+and replace legs are all green in the same PASS run. No new screenshot is
+claimed for auto-rotate — the claim is the parsed angle reads, stated
+explicitly. Vision for the frames this run did take, each read-opened with
+the image reader: `e2e-projector-formula.png` shows the flat purple
+COL_DEFAULT volume top-centre over the chat line `projecting 27 cells …
+angle 0`; `e2e-projector-grey.png` shows the same volume in neutral dark
+grey over `Projector grayscale on` and the same 27-cell readout;
+`e2e-projector-ghost.png` shows the plain child's purple planes adjoining
+the ghost child's textured stone faces over `projecting 45 cells … angle
+0`; `e2e-projector-scan.png` shows the lit stone scan cube over `projecting
+27 cells … angle 0`. Vision and the parsed counts agree in every frame.
+`SELFTEST=autorotate` expects the angle not to advance and ends
+`FAIL: SELFTEST=autorotate: the angle advanced with auto-rotate on (20 -> 48)`
++ `EXIT:1`.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=autorotate` | `FAIL: SELFTEST=autorotate: the angle advanced with auto-rotate on (20 -> 48)` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-autorotate-selftest.log` |
+| `SELFTEST=grayscale` | `FAIL: SELFTEST=grayscale: the purple planes did not survive grayon (1890 of 63848 purple pixels remain)` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-grayscale-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (re-run) | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chunkload.log` |
+
+**Coverage — the auto-rotate family:**
+
+| family | status | proof |
+|---|---|---|
+| `autoRotate` field default off, saved `"rot"` round-trip | **tested** | unit: `the_projector_autorotate_toggle_defaults_off_and_round_trips` (absent=false, key byte, client tag); in game: rotateoff holds the angle |
+| Tick advance +1/tick, `>=360` resets to 0 | **tested** | unit: the three `projector_angle_tick` tests (advance, wrap 359→0, negative base); in game: parsed 20 → 48 between reads at 27 cells; `SELFTEST=autorotate` `EXIT:1` |
+| Off holds steady | **tested** | in game: two parsed reads both `angle 56` after rotateoff (`rotateoff` re-bases the destination, deviation 2) |
+| Manual angle interaction (destination chase, ROT/GUI re-base) | **tested** | unit: on ignores the destination, off chases it; in game: `projectoradjust angle 0` returns the parsed angle from 56 to 0, ghost leg then reads `angle 0` |
+| Submit pose rotates by the advancing angle | **tested (surface unchanged)** | `projector_submit` reads the synced saved angle since slice 19; the parsed reads above are that same saved angle. No rotated screenshot is claimed |
+| Offset/scale stepping under auto-rotate | **tested** | unit: `projector_step` unchanged; in game: `offset 4, scale 146` byte-identical in every read above while the angle moves |
+| scanline / sound / renderBlockModels toggles | **not ported** | slice 18 gap, remainder; next-slice candidate below |
+| Per-block MapColor planes (under any toggle) | **blocked(MapColor id-to-RGB table)** | slice 22 verdict, unchanged at 11cd443; next-pin recheck only |
+
+### Ladder (0.2.24)
+
+Forwarding (`BUILD_LOCAL` unset, remote runner first per step): test, clippy,
+fmt check, `cargo horizon-mod` check/build/file-check/fits **all forwarded
+green this slice** — the remote runner now carries the subcommand, so no
+scoped-local SDK step was needed. Scoped-local (`BUILD_LOCAL=1`) only where a
+forwarded attempt is logged failing, as in slice 24: `bundle-game.sh`
+(forwarded attempt: `no control game at
+/home/deepseek/.cache/horizon-e2e/0a875da/control`, exit 1,
+`bundle-game-forwarded-attempt.log`; no launcher/control game on the remote),
+one `rustfmt` apply after the forwarded fmt check listed diffs in
+`src/support.rs` (the forwarded re-check is then clean), and the e2e legs
+through `build-slot.sh run --step e2e` (never forwarded).
+`HORIZON_SDK_BASE=.../sdk/11cd443/channel` for check/fits. Slot `status`
+first showed no orphan rftoolsbuilder lease to adopt. Evidence:
+`../_shared/evidence/rftoolsbuilder-autorotate/` (gate, red, test, clippy,
+fmt, recipe-guard, check, build, build2, file-check, fits-other,
+verify-package, bundle-game-forwarded-attempt logs).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, four auto-rotate tests first, forwarded | `cannot find function projector_angle_tick …`, 16 errors, `TEST_EXIT:101` | `red-autorotate-compile.log` |
+| unit tests | `cargo test --offline` | `141 passed; 0 failed` (was 137), `TEST_EXIT:0`, forwarded | `sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings, forwarded | `clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0`, forwarded (after one local apply) | `fmt.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files …` | `recipe-guard.log` |
+| SDK gate | `cargo horizon-mod check` | 793 API items, `Made for 11cd443.`, exit 0, forwarded | `check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 185,210 B, sha256 `d7da1bbb5d7298f72d8abfcdffdbf298660c0e76be4d77533766e693af12e0a3` | `build.log`, `build2.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.24 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0, forwarded | `file-check.log` |
+| fits, the pin | `… --build 11cd4438…` | `11cd443  made for`, exit 0, forwarded | same |
+| fits, an older build | `… --build 0b14f8a…` | exit 1 (12 items absent there — expected across the pin move) | `sdk-fits-other.log` |
+| package gate | `python3 ports/tools/verify-sdk-package.py rftoolsbuilder` | **1/1 verified**, exit 0 | `verify-package.log` |
+| game build | `bundle-game.sh` at 11cd443 (scoped-local, forwarded attempt logged) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-ba5f8a8aa914` | `../_shared/evidence/rftoolsbuilder-e2e/bundle-game-build-autorotate.log` |
+| in-game | the five legs above | `PASS` + `EXIT:0`; autorotate-selftest, grayscale-selftest and control `EXIT:1`; chunkload `PASS` | `../_shared/evidence/rftoolsbuilder-e2e/*.log` |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict`, `check-e2e-logs.py rftoolsbuilder-e2e --strict` | exit 0, both (run after this section) | — |
+
+**Adoption respawn (2026-12-14, provider-outage death of the slice-25 agent).**
+Re-verified from disk and adopted where the bytes already proved it: slot
+`status` showed no orphan rftoolsbuilder lease (the 05:24 autorotate-selftest,
+05:52 grayscale-selftest, 05:55 control and 06:03 chunkload legs had all
+completed in their logs on the 03:34 bundle built from the final 03:15
+sources); the 141-test unit log (04:15, after the final source edit) was
+adopted; fmt, clippy, the SDK `check`, file-check, fits-at-the-pin and the
+recipe guard were re-run forwarded (`BUILD_LOCAL` unset first per step, no
+scoped-local step needed in this respawn) into
+`../_shared/evidence/rftoolsbuilder-autorotate/adopt-*.log`, all exit 0; the
+package was built twice forwarded and is `cmp`-identical across both builds
+and to the delivered `rftoolsbuilder.hmod` (185,210 B, sha256
+`d7da1bbb5d7298f72d8abfcdffdbf298660c0e76be4d77533766e693af12e0a3`); the four
+projector screenshots were re-read and agree with the parsed counts; both
+gates re-run exit 0.
+
+Changelog 0.2.24: the projector's auto-rotate toggle is carried — a saved
+`autoRotate` bool (the jar's `"rot"` key, default off) set by
+`/rftoolsbuilder projector <pos> rotateon|rotateoff`; while on, the projector
+tick advances the parsed angle one degree a tick (resetting to 0 at 360, the
+jar's `tickClient` rule reified on this port's one saved angle), the manual
+angle destination resumes when it is switched off, and offset/scale stepping
+is unaffected. Scanline, sound and render-models toggles remain not carried;
+per-block MapColor planes stay blocked at this pin.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+**Family:** the projector **scanline** toggle (slice-18 gap remainder:
+*"scanline/grayscale/sound/auto-rotate/render-models toggle not ported"* —
+grayscale landed in slice 24, auto-rotate in slice 25; scanline is the next
+toggle in the same family and the same shape: a saved bool on the projector
+(default on in the jar, key `"scan"`), set by a command mirroring
+`grayon|rotateon`, consumed by the submit's plane drawing). Gate first
+against the jar: cite `ProjectorTileEntity.scanline` (constructor default
+true, saved key and its contains-guarded load default), its GUI `PARAM_SCAN`
+submit shape (there is no scanline opcode either), and exactly how
+`ShapeRenderer.renderPlaneImmediate` consumes the flag (which faces, what
+pattern/alpha change) before promising an assertion; pin the pure rule in
+`runtime` before writing glue. Exact in-game assertion, if the consumption
+is pixel-visible as the gate must show: with the slice-19 plain formula card
+loaded, parsed `projecting 27 cells` unchanged across scanline on/off, the
+formula-frame pixel count in the planes' bounding box changing between the
+two states (a screenshot read by eye in both states, agreeing with the
+parsed counts), and `SELFTEST=scanline` expecting the off-frame count to
+`EXIT:1`; scan (27) and ghost (45) replays unchanged in the same run. If the
+gate shows the flag's effect is not pixel-visible at this pin's submit
+surface, record `blocked(<symbol>)` precisely and keep 0.2.24 green
+(audit-only is acceptable, as in slice 22). Why it fits the tier: the same
+pure-rule + saved-toggle + submit shape as slices 19, 20, 24 and 25 — no new
+block, renderer or surface. Beside it the map-colour planes stay
+**next-pin only** (`blocked(MapColor id-to-RGB table)` at `11cd443`, slice 22
+— greyscale/auto-rotate there included), and the card screen (`GuiShapeCard`,
+still `blocked(no item-scoped screen hook at 11cd443)`) and spawn protection
+(still `blocked(no mayInteract handle at 11cd443)`) stay next-pin only;
+briefs must **not** re-dispatch any of those at `11cd443`. Publishing stays
+the orchestrator's (`Update rftoolsbuilder 0.2.24` appended to PR #1827);
+this slice made no registry/PR API call.

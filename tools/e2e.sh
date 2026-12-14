@@ -98,6 +98,8 @@
 # expects the level-0 guest's /movercharge to succeed (the ungated behaviour), so
 # that run MUST end in `FAIL:` too. SELFTEST=grayscale expects the purple
 # COL_DEFAULT planes to survive grayscale on, so that run MUST end in `FAIL:` too.
+# SELFTEST=autorotate expects the parsed angle NOT to advance with auto-rotate
+# on, so that run MUST end in `FAIL:` too.
 #
 # The mod is one flat `.hmod` the launcher compiles into the game, so GAME must
 # name a game the launcher built with it. The Builder's recipe needs
@@ -2466,6 +2468,64 @@ sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
 echo "projector grayoff status: $sline"
 echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
     || fail "the projector did not project the formula card's 27 cells after grayoff: $sline"
+# Auto-rotate toggle (slice 25): the jar's tick-side advance (+1 degree a
+# tick, reset to 0 at >=360) moves the parsed angle between two status reads
+# with it on, at projecting 27 cells throughout; with it off the angle holds
+# steady between two reads. The manual destination (0 here) is then set
+# again and chases back to angle 0 for the ghost leg below.
+# SELFTEST=autorotate inverts the advance assertion and fails.
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" rotateon)
+echo "projector rotateon: $sline"
+echo "$sline" | grep -q "Projector auto-rotate on" \
+    || fail "the projector did not switch auto-rotate on: $sline"
+ctl wait 12 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector rotateon status A: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle " \
+    || fail "the auto-rotating projector did not project the formula card's 27 cells: $sline"
+rotate_a=$(echo "$sline" | awk '{print $NF}')
+case "$rotate_a" in (*[!0-9-]*|"") fail "cannot parse the angle from: $sline" ;; esac
+ctl wait 20 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector rotateon status B: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle " \
+    || fail "the auto-rotating projector stopped projecting the formula card's 27 cells: $sline"
+rotate_b=$(echo "$sline" | awk '{print $NF}')
+case "$rotate_b" in (*[!0-9-]*|"") fail "cannot parse the angle from: $sline" ;; esac
+if [ "$SELFTEST" = autorotate ]; then
+    [ "$rotate_b" -le "$rotate_a" ] \
+        || fail "SELFTEST=autorotate: the angle advanced with auto-rotate on ($rotate_a -> $rotate_b)"
+else
+    [ "$rotate_b" -gt "$rotate_a" ] \
+        || fail "the angle did not advance with auto-rotate on ($rotate_a -> $rotate_b): $sline"
+fi
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" rotateoff)
+echo "projector rotateoff: $sline"
+echo "$sline" | grep -q "Projector auto-rotate off" \
+    || fail "the projector did not switch auto-rotate off: $sline"
+ctl wait 12 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector rotateoff status A: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle " \
+    || fail "the projector did not project the formula card's 27 cells after rotateoff: $sline"
+rotate_c=$(echo "$sline" | awk '{print $NF}')
+ctl wait 20 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector rotateoff status B: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle " \
+    || fail "the projector did not project the formula card's 27 cells after rotateoff: $sline"
+rotate_d=$(echo "$sline" | awk '{print $NF}')
+[ "$rotate_d" = "$rotate_c" ] \
+    || fail "the angle did not hold steady with auto-rotate off ($rotate_c -> $rotate_d): $sline"
+sline=$(manswer projectoradjust "$PRX" "$PRY" "$PRZ" angle 0)
+echo "projector angle destination: $sline"
+echo "$sline" | grep -q "Projector angle destination 0" \
+    || fail "the manual angle destination was not set: $sline"
+ctl wait 120 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector angle restored status: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
+    || fail "the manual angle destination did not return the angle to 0: $sline"
 sline=$(manswer projector "$PRX" "$PRY" "$PRZ" unload)
 echo "projector formula unload: $sline"
 echo "$sline" | grep -q "Projector card taken" || fail "the projector did not give the formula card back: $sline"
@@ -2556,4 +2616,4 @@ stone_left=$(chest_count "$QX" $((QY + 1)) "$QZ" minecraft:stone)
 echo "ghost replay chest stone: $stone_left (expected 1683)"
 [ "$stone_left" = 1683 ] || fail "the ghost replay chest holds $stone_left stone, expected 1683 (1728 - 45)"
 
-echo "PASS: all carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace, /charge and /energy are refused to a level-0 LAN guest (whose /status still answers, the parsed owner energy readout unchanged) while the owner's own replace still sets the replacement and the owner's own /charge fills the buffer to 1000000 FE, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone, and a plain formula card in the projector projects its 27 cells as tinted formula planes at scale 146 while the scan-card hologram is unchanged, and the projector's grayscale toggle greys those purple planes at the jar's 0.21/0.72/0.07 luminance with the parsed readout still counting 27 cells (grayoff restores the purple), and a composer ghost slot stamps stone onto the second child so the ghosted composition projects its 45 cells with the ghost child's stone cells against the plain child's default planes in the projector while the same card still builds all 45 cells in a charged Builder"
+echo "PASS: all carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace, /charge and /energy are refused to a level-0 LAN guest (whose /status still answers, the parsed owner energy readout unchanged) while the owner's own replace still sets the replacement and the owner's own /charge fills the buffer to 1000000 FE, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone, and a plain formula card in the projector projects its 27 cells as tinted formula planes at scale 146 while the scan-card hologram is unchanged, and the projector's grayscale toggle greys those purple planes at the jar's 0.21/0.72/0.07 luminance with the parsed readout still counting 27 cells (grayoff restores the purple), and a composer ghost slot stamps stone onto the second child so the ghosted composition projects its 45 cells with the ghost child's stone cells against the plain child's default planes in the projector while the same card still builds all 45 cells in a charged Builder, and the projector's auto-rotate toggle advances the parsed angle between two reads with 27 cells projecting ($rotate_a -> $rotate_b) and holds it steady off ($rotate_c), the manual angle destination then returning it to 0"

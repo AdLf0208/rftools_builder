@@ -43,10 +43,11 @@ use crate::runtime::{
     composer_children, composer_line, controller_line, energy_line, filter_match, filter_skip_cost,
     fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart,
     gui_slot_positions, mover_available, mover_line, moving_position, power_per_move,
-    projector_line, projector_plane_cells, projector_plane_tint, projector_scale_of_int,
-    projector_step, replace_permitted, scanner_clamp_dimension, scanner_clamp_offset, scanner_line,
-    scanner_progress, shield_line, shield_powered, shield_rf_per_tick, shield_spike_damage,
-    shield_spike_rf, shield_volume, source_to_dest, step_delta, tank_after, total_ticks,
+    projector_angle_tick, projector_line, projector_plane_cells, projector_plane_tint,
+    projector_scale_of_int, projector_step, replace_permitted, scanner_clamp_dimension,
+    scanner_clamp_offset, scanner_line, scanner_progress, shield_line, shield_powered,
+    shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume, source_to_dest,
+    step_delta, tank_after, total_ticks,
 };
 
 /// The compound key type, taken from `Tag::String`'s own payload: the API does not re-export the
@@ -389,6 +390,9 @@ const K_PROJ_ANGLE_DEST: &str = "projAngleDest";
 /// The jar's own saved key for the projector's grayscale toggle
 /// (`ProjectorTileEntity` saves the field as `"grayscale"`).
 const K_PROJ_GRAYSCALE: &str = "grayscale";
+/// The jar's own saved key for the projector's auto-rotate toggle
+/// (`ProjectorTileEntity` saves the field as `"rot"`).
+const K_PROJ_AUTOROTATE: &str = "rot";
 /// Cells drawn by one projector submit at most; a scan volume past the cap is
 /// drawn truncated (the jar sends planes per cell over the network instead).
 const PROJECTOR_MAX_DRAW_CELLS: usize = 8192;
@@ -5906,6 +5910,8 @@ struct ProjState {
     angle_dest: i32,
     /// `grayscale`: the GRAYON/GRAYOFF toggle (jar default false).
     grayscale: bool,
+    /// `autoRotate`: the auto-rotate toggle (jar default false).
+    auto_rotate: bool,
 }
 
 fn proj_state(nbt: &Compound) -> ProjState {
@@ -5925,6 +5931,8 @@ fn proj_state(nbt: &Compound) -> ProjState {
         angle_dest: int(K_PROJ_ANGLE_DEST, 0),
         // The jar constructor defaults `grayscale` off; an absent field is that.
         grayscale: matches!(nbt.get(&key!(K_PROJ_GRAYSCALE)), Some(Tag::Byte(1))),
+        // The jar constructor defaults `autoRotate` off; an absent field is that.
+        auto_rotate: matches!(nbt.get(&key!(K_PROJ_AUTOROTATE)), Some(Tag::Byte(1))),
     }
 }
 
@@ -5941,12 +5949,20 @@ fn put_proj_state(nbt: &mut Compound, state: &ProjState) {
     nbt.insert(key!(K_PROJ_ANGLE), Tag::Int(state.angle));
     nbt.insert(key!(K_PROJ_ANGLE_DEST), Tag::Int(state.angle_dest));
     nbt.insert(key!(K_PROJ_GRAYSCALE), Tag::Byte(i8::from(state.grayscale)));
+    nbt.insert(
+        key!(K_PROJ_AUTOROTATE),
+        Tag::Byte(i8::from(state.auto_rotate)),
+    );
 }
 
 /// One projector tick (`tickServer`): the redstone operations are not carried
 /// (the command sets `active` and the destinations directly), `updateProjecting`
-/// recomputes the flag, and the OFFSET/SCALE/ROT destinations step one integer
-/// unit per tick toward their targets.
+/// recomputes the flag, and the OFFSET/SCALE destinations step one integer
+/// unit per tick toward their targets. The angle follows
+/// `runtime::projector_angle_tick`: the manual destination chase, or — with
+/// auto-rotate on — the jar's tick-side advance (there `tickClient`; this
+/// port's one saved angle is advanced here, slice 18's stepping precedent,
+/// so the synced submit pose and the status readout read the same angle).
 fn projector_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let pos = event.pos;
     let card = saved_card(&event.entity.nbt);
@@ -5958,9 +5974,10 @@ fn projector_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_
         offset_dest: state.offset_dest,
         scale: projector_step(state.scale, state.scale_dest),
         scale_dest: state.scale_dest,
-        angle: projector_step(state.angle, state.angle_dest),
+        angle: projector_angle_tick(state.angle, state.angle_dest, state.auto_rotate),
         angle_dest: state.angle_dest,
         grayscale: state.grayscale,
+        auto_rotate: state.auto_rotate,
     };
     let changed = stepped.offset != state.offset
         || stepped.scale != state.scale
@@ -6007,8 +6024,9 @@ const PROJECTOR_PLANE_SPRITE: &str = "rftoolsbuilder:block/projector_plane";
 /// `renderPlaneImmediate` grayscale branch); a composition cell
 /// whose winning child carries a ghost block draws that block's model
 /// instead (slice 20), and scan volumes draw block models — neither is
-/// grayscaled, as in the jar's `renderBlockModels` path. Scanline, sound
-/// and auto-rotate are not carried.
+/// grayscaled, as in the jar's `renderBlockModels` path. Scanline and sound
+/// are not carried; the synced angle already carries auto-rotate's advance
+/// (the tick above), so the pose rotates as the jar's does.
 fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     if !matches!(
         event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
@@ -6094,9 +6112,11 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
     event.draw.pop();
 }
 
-/// `/rftoolsbuilder projector <pos> load|unload|on|off|grayon|grayoff`.
+/// `/rftoolsbuilder projector <pos>
+/// load|unload|on|off|grayon|grayoff|rotateon|rotateoff`.
 fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
-    let usage = "usage: /rftoolsbuilder projector <x> <y> <z> <load|unload|on|off|grayon|grayoff>";
+    let usage = "usage: /rftoolsbuilder projector <x> <y> <z> \
+                 <load|unload|on|off|grayon|grayoff|rotateon|rotateoff>";
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         return usage.to_owned();
     };
@@ -6181,6 +6201,31 @@ fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) 
             format!(
                 "Projector grayscale {}",
                 if grayscale { "on" } else { "off" }
+            )
+        }
+        "rotateon" | "rotateoff" => {
+            // The jar's GUI `PARAM_AUTO` toggle (there is no opcode for it):
+            // an idempotent set of the `autoRotate` field, then a client sync
+            // (here `hud_sync` pushes the saved state the submit reads); the
+            // tick advances the angle while it is on.
+            let auto_rotate = mode == "rotateon";
+            if !edit_saved(host, pos, |nbt| {
+                let mut state = proj_state(nbt);
+                state.auto_rotate = auto_rotate;
+                if !auto_rotate {
+                    // Re-base the manual destination on the angle reached:
+                    // off holds the angle steady (the jar's client copy stops
+                    // advancing where it is) until a new destination is set.
+                    state.angle_dest = state.angle;
+                }
+                put_proj_state(nbt, &state);
+            }) {
+                return "the projector state could not be saved".to_owned();
+            }
+            hud_sync(host, pos);
+            format!(
+                "Projector auto-rotate {}",
+                if auto_rotate { "on" } else { "off" }
             )
         }
         _ => usage.to_owned(),
@@ -6699,5 +6744,29 @@ mod tests {
         // The client update tag carries the same state the submit reads.
         let tag = projector_update_tag(&nbt);
         assert!(proj_state(&tag).grayscale);
+    }
+
+    #[test]
+    fn the_projector_autorotate_toggle_defaults_off_and_round_trips() {
+        // The jar constructor defaults `autoRotate` false and saves it under
+        // the key "rot"; an absent field reads as that default, and the
+        // toggle set survives the saved compound and the client update tag.
+        let empty = Compound::new();
+        assert!(
+            !proj_state(&empty).auto_rotate,
+            "absent field is the jar default"
+        );
+        let mut nbt = Compound::new();
+        let mut state = proj_state(&empty);
+        state.auto_rotate = true;
+        put_proj_state(&mut nbt, &state);
+        assert_eq!(
+            nbt.get(&key!("rot")),
+            Some(&Tag::Byte(1)),
+            "saved under the jar's own key"
+        );
+        assert!(proj_state(&nbt).auto_rotate);
+        let tag = projector_update_tag(&nbt);
+        assert!(proj_state(&tag).auto_rotate);
     }
 }

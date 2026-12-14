@@ -934,6 +934,25 @@ pub fn projector_step(current: i32, destination: i32) -> i32 {
     }
 }
 
+/// One tick of a projector's angle. With auto-rotate on, the jar's
+/// `tickClient` rule: `angle += 1.0`, and `angle >= 360.0` resets to `0`
+/// (a reset, not a modulo) — this port carries the angle in the integer
+/// units its manual destinations speak, and a whole-degree advance from a
+/// whole-degree base is exact. With it off, the angle chases the manual
+/// destination by [`projector_step`]. While on, the advance replaces the
+/// chase: chase-then-advance would net to a standstill at the destination,
+/// and the jar's client advance is likewise independent of the manual
+/// ROT/GUI angle, which only re-bases it on the next sync.
+#[must_use]
+pub fn projector_angle_tick(angle: i32, destination: i32, auto_rotate: bool) -> i32 {
+    if auto_rotate {
+        let next = angle + 1;
+        if next >= 360 { 0 } else { next }
+    } else {
+        projector_step(angle, destination)
+    }
+}
+
 /// A byte-stable readout for a projector block.
 #[must_use]
 pub fn projector_line(at: [i32; 3], status: &ProjectorStatus) -> String {
@@ -5804,6 +5823,35 @@ mod tests {
         assert_eq!(projector_step(10, 4), 9);
         assert_eq!(projector_step(7, 7), 7);
         assert_eq!(projector_step(53, 146), 54);
+    }
+
+    #[test]
+    fn auto_rotate_advances_the_angle_one_degree_a_tick_and_wraps_at_360() {
+        // `ProjectorTileEntity.tickClient`: while on, angle += 1.0 and
+        // angle >= 360 resets to 0 (not a modulo).
+        assert_eq!(projector_angle_tick(0, 0, true), 1);
+        assert_eq!(projector_angle_tick(41, 0, true), 42);
+        assert_eq!(projector_angle_tick(358, 0, true), 359);
+        assert_eq!(projector_angle_tick(359, 0, true), 0);
+        assert_eq!(projector_angle_tick(-1, 0, true), 0);
+    }
+
+    #[test]
+    fn auto_rotate_off_holds_the_angle_and_chases_the_destination() {
+        assert_eq!(projector_angle_tick(359, 359, false), 359);
+        assert_eq!(projector_angle_tick(0, 0, false), 0);
+        assert_eq!(projector_angle_tick(0, 90, false), 1);
+        assert_eq!(projector_angle_tick(90, 0, false), 89);
+    }
+
+    #[test]
+    fn auto_rotate_on_does_not_chase_the_manual_destination() {
+        // While on, the advance replaces the destination chase (chase-then-
+        // advance would net to a standstill at the destination); the manual
+        // destination resumes when the toggle goes off.
+        assert_eq!(projector_angle_tick(10, 350, true), 11);
+        assert_eq!(projector_angle_tick(350, 10, true), 351);
+        assert_eq!(projector_angle_tick(11, 350, false), 12);
     }
 
     #[test]
