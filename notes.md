@@ -3469,7 +3469,7 @@ first give; the idle refusals are parsed strings, not absent errors.
 | FE exactness | **tested** | scan replay spent 13500, composition spent 22500 (500/cell); the three blocks themselves consume none in jar 7.0.8 (gate record) |
 | composer recipe | **tested** | `craft_check.py`: crafts composer, ingredients consumed, stick control empty |
 | scanner/projector recipes | **not ported** | name `rftoolsbase:infused_diamond`, absent from the sibling port — dropped as dead data |
-| FILTER/MODIFIER/GHOST slots, redstone ops, GUIs, world ScanDataManager, scanline/grayscale/sound/auto-rotate | **not ported** | recorded deviations above; slots declared at the jar's counts and left empty |
+| FILTER/MODIFIER/GHOST slots, redstone ops, GUIs, world ScanDataManager, scanline/grayscale/sound/auto-rotate | **not ported** (grayscale since carried — slice 24) | recorded deviations above; slots declared at the jar's counts and left empty |
 
 ### Ladder (0.2.18)
 
@@ -3615,7 +3615,7 @@ Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0`
 | scan palette blocks in the plane rule | **tested** | unit: volume cells carry their block ids; in game: scan hologram unchanged (block-model branch, screenshot) |
 | submit budget cap | **tested** | unit: cap 10 emits 10 |
 | ghost materials per composition child | **not ported** | `blocked(ghostBlock not carried in CompositionChild)` above; composer GHOST slots stay empty |
-| scanline / grayscale / sound / auto-rotate / renderBlockModels toggle | **not ported** | recorded deviations; the tick-carried fields that remain are carried since slice 18 |
+| scanline / grayscale / sound / auto-rotate / renderBlockModels toggle | **not ported** (grayscale since carried — slice 24) | recorded deviations; the tick-carried fields that remain are carried since slice 18 |
 
 ### Ladder (0.2.19)
 
@@ -4273,23 +4273,163 @@ the slot's `e2e` step. `HORIZON_SDK_BASE=.../sdk/11cd443/channel` for check/fits
 
 Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
 
+## Slice 24 (0.2.23, 2026-12-13) — the projector grayscale toggle
+
+The family this slice answers, verbatim from slice 23's *Next slice* (a) and slice 18's
+gap: *"scanline/grayscale/sound/auto-rotate/render-models toggle not ported"* — the
+grayscale part, the smallest expressible neighbour of the blocked map-colour family
+(slice 22: `blocked(MapColor id-to-RGB table)` at 11cd443, re-checked at the next pin
+only and **not** attempted here). Class `content`, tier `deep` as every slice before
+it: one pure luminance rule, one saved toggle, one tint branch in the existing
+submit. No publishing by this slice (the orchestrator appends 0.2.23 to PR #1827).
+
+### Gate first (per part, before any edit)
+
+Full log: `../_shared/evidence/rftoolsbuilder-grayscale/gate-grayscale.log`
+(`javap -p -c` over `ProjectorTileEntity`, `ProjectorOpcode`, `ShapeID`,
+`ShapeRenderer`, `ShapeBlockInfo` in the 1,054,376-B jar):
+
+| Part | Jar facts | Pin verdict at 11cd443 |
+|---|---|---|
+| Toggle field | `ProjectorTileEntity.grayscale`, constructor default **false**; saved under the jar's own key `"grayscale"`; GUI `PARAM_GRAY` | **PASS** — a `bool` in `ProjState` + NBT key `"grayscale"` rides the existing saved-compound + `hud_sync` path; absent = default false |
+| Toggle submit path | `ProjectorOpcode.GRAYON`/`GRAYOFF` (no value): idempotent set true/false, then `refreshProjectionData()` + `markDirtyClient()` | **PASS** — `/rftoolsbuilder projector <pos> grayon|grayoff` mirrors the carried `on|off` modes (set, save, `hud_sync`); replies `Projector grayscale on/off`. Redstone `ProjectorOperation` pairs stay not carried (slice 18) |
+| Plane colour rule | `ShapeRenderer.renderPlaneImmediate`: if grayscale, `lum = 0.21*r + 0.72*g + 0.07*b` (f32, that order), then r=g=b=lum, before the ×0.8/×1.2 face shading; `renderShapeInWorld` passes `ShapeID.isGrayscale()` only on the plane path (the `renderBlockModels` path ignores it) | **PASS for palette 0** — `runtime::projector_grey_colour` is that rule; COL_DEFAULT (0.5, 0.3, 0.5) greys to 0.356. Per-block MapColor colours stay `blocked(MapColor id-to-RGB table)` (slice 22, unchanged) |
+| Plane tint render | slices 19's `BlockEntityDrawContext::cube(..., tint)` | **PASS (unchanged surface)** — `runtime::projector_plane_tint(grayscale)` selects `PROJECTOR_DEFAULT_TINT` 0x7F4C7F or `PROJECTOR_GREY_TINT` 0x5A5A5A (0.356 packed the same truncating way; `projector_tint` pins the packing against the hand-packed default) |
+
+Deviation (recorded): scan volumes (slice 18) and ghost cells (slice 20) draw block
+models here, as they did before, and grayscale does not touch them — matching the
+jar, whose `renderBlockModels` path ignores the flag. Grayscale under a
+`renderBlockModels` projector would grey the planes' MapColors in the jar; that
+needs the blocked map-colour table and is not attempted.
+
+### Red → green
+
+- **Red (unit):** four runtime tests written first
+  (`the_jars_grayscale_luminance_weights_are_021_072_007`,
+  `grayscale_maps_col_default_to_the_jars_grey`,
+  `the_tint_packing_matches_the_jars_col_default`,
+  `the_tint_selector_honours_the_grayscale_toggle`) failed to compile forwarded:
+  `cannot find function projector_grey_colour / projector_tint /
+  projector_plane_tint`, 15 errors, `TEST_EXIT:101`
+  (`../_shared/evidence/rftoolsbuilder-grayscale/red-grayscale-compile.log`).
+- **Green:** `cargo test --offline` → `running 137 tests` · `137 passed; 0 failed`
+  (was 132; +4 runtime, +1 glue `the_projector_grayscale_toggle_defaults_off_and_round_trips`
+  pinning the default-off read and the `"grayscale"` key round-trip through saved
+  data and the client update tag).
+
+### In game (0.2.23)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the slice-19
+formula leg, extended in place (same camera spot, same loaded plain card):
+
+```
+projector formula status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector grayon: Projector grayscale on
+projector gray status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector pixels (purple off -> on): {"width": 1280, "height": 720, "purple_off": 63848, "purple_on_in_bbox": 1890, "grey_on_in_bbox": 74379, "bbox": [535, 0, 1223, 233]}
+projector grayoff: Projector grayscale off
+projector grayoff status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+```
+
+Vision: `e2e-projector-grey.png` was opened with the image reader — a neutral-grey
+volume hanging top-centre above the projector (top-cropped by the frame, as in
+slice 19), where `e2e-projector-formula.png` from the same run and spot shows the
+flat purple `COL_DEFAULT` volume; the grey frame's own chat shows `Projector
+grayscale on` over the parsed `projecting 27 cells` readout. Vision and parsed
+count agree. The parsed pixel counter (`tools/projector_pixels.py`, new) supports
+it: of the off-frame's 63,848 purple pixels in their bounding box, 1,890 survive
+grayon (edge anti-aliasing) and 74,379 neutral-grey pixels stand in the box.
+`SELFTEST=grayscale` expects the purple to survive and ends
+`FAIL: SELFTEST=grayscale: the purple planes did not survive grayon (1890 of
+63848 purple pixels remain)` + `EXIT:1`. Scan replay (27) and composition/ghost
+(45) legs are unchanged in the same run; the chargegate, quarry, void and replace
+phases are green in the same PASS. Two harness defects measured and fixed on the
+way (both in `tools/e2e.sh`, recorded so they are not re-diagnosed): the slice-18
+anchor setblock readback raced the placement tick under load (the setblock reply
+already named the scanner while an immediate readback still answered the old
+cell — a `ctl wait 5` after each block setblock, the probe-verified pattern in
+`tools/probe-scanner.sh`, `../_shared/evidence/rftoolsbuilder-grayscale/probe-scanner.log`),
+and the anchor now stands the player back on the GUI platform before reading its
+position. One relaunch-phase `EXIT:3` under heavy machine load was a flake (the
+rerun passed the phase); no assertion was weakened.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=grayscale` | `FAIL: SELFTEST=grayscale: the purple planes did not survive grayon (1890 of 63848 purple pixels remain)` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-grayscale-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (slice 5 leg, re-run) | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chunkload.log` |
+
+**Coverage — the grayscale family:**
+
+| family | status | proof |
+|---|---|---|
+| `grayscale` field default off, saved `"grayscale"` round-trip | **tested** | unit: `the_projector_grayscale_toggle_defaults_off_and_round_trips` (absent=false, key byte, client tag); in game: grayoff restores, status byte-identical |
+| GRAYON/GRAYOFF submit (idempotent set + refresh/sync) | **tested** | unit: selector; in game: parsed `Projector grayscale on`/`off` replies, `projecting 27 cells` unchanged across both |
+| Luminance rule 0.21/0.72/0.07 (f32, jar order) | **tested** | unit: pure R/G/B weights, black/white fixed points, COL_DEFAULT→0.356, packing pins 0x7F4C7F and 0x5A5A5A |
+| Grey COL_DEFAULT planes in game | **tested** | parsed 27 cells + screenshot read by eye (grey volume where the off-frame shows purple) + pixel counts (63,848 purple → 1,890, 74,379 grey in the box); `SELFTEST=grayscale` `EXIT:1` |
+| Scan/ghost block-model cells under grayscale | **not ported (jar-consistent)** | the jar's `renderBlockModels` path ignores the flag; those cells draw block models here unchanged in the same run (scan 27, ghost 45 parsed) |
+| Per-block MapColor planes (coloured or greyscaled) | **blocked(MapColor id-to-RGB table)** | slice 22 verdict, unchanged at 11cd443; next-pin recheck only |
+| scanline / sound / auto-rotate / renderBlockModels toggles | **not ported** | slice 18 gap, remainder; next-slice candidates below |
+
+### Ladder (0.2.23)
+
+Forwarding (`BUILD_LOCAL` unset, remote runner first per step): test, clippy, fmt
+check, `cargo horizon-mod` check/build/file-check/fits **all forwarded green this
+slice** — the remote runner now carries the subcommand, so no scoped-local SDK step
+was needed. Scoped-local (`BUILD_LOCAL=1`) only where a forwarded attempt is logged
+failing: `bundle-game.sh` (forwarded attempt: `no control game at
+/home/deepseek/.cache/horizon-e2e/0a875da/control`, `bundle-game-forwarded-attempt.log`;
+no launcher/control game on the remote), one `rustfmt` apply after the forwarded
+fmt check listed diffs in the new code (the forwarded re-check is then clean), and
+the e2e legs through `build-slot.sh run --step e2e` (never forwarded; a first
+`build-slot.sh e2e` attempt forwarded and failed on the remote-missing bundle
+paths, `../_shared/evidence/e2e-guard/rftoolsbuilder-20261213-234955-2086642.log`).
+`HORIZON_SDK_BASE=.../sdk/11cd443/channel` for check/fits. Slot `status` first
+showed no orphan rftoolsbuilder lease to adopt. Evidence:
+`../_shared/evidence/rftoolsbuilder-grayscale/` (gate, red, test, clippy, fmt,
+recipe-guard, check, check-forwarded-attempt, build, build2, file-check-fits,
+sdk-fits-other, verify-package, bundle-game-forwarded-attempt, probe logs).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, four grayscale tests first, forwarded | `cannot find function projector_grey_colour …`, 15 errors, `TEST_EXIT:101` | `red-grayscale-compile.log` |
+| unit tests | `cargo test --offline` | `137 passed; 0 failed` (was 132) | `sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings, forwarded | `clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | clean, `FMT_EXIT:0`, forwarded (after one local apply) | `fmt.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files …` | `recipe-guard.log` |
+| SDK gate | `cargo horizon-mod check` | 793 API items, `Made for 11cd443.`, exit 0, forwarded | `check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 183,990 B, sha256 `0f134f7a1709ec02f86defecd65a42f05f4795f32fd4e36a0d7a209088a4c672` | `build.log`, `build2.log` |
+| registry check | `cargo horizon-mod check rftoolsbuilder.hmod` | `rftoolsbuilder 0.2.23 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, `FILE_CHECK_EXIT:0`, forwarded | `file-check-fits.log` |
+| fits, the pin | `… --build 11cd4438…` | `11cd443  made for`, `FITS_PIN_EXIT:0`, forwarded | same |
+| fits, an older build | `… --build 0b14f8a…` | exit 1 (items absent there — expected across the pin move) | `sdk-fits-other.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1 verified**, exit 0 | `verify-package.log` |
+| game build | `bundle-game.sh` at 11cd443 (scoped-local, forwarded attempt logged) | `Compiling rftoolsbase (1 of 2)` / `Compiling rftoolsbuilder (2 of 2)`, `native-11cd443-658d3c6afa79` | `../_shared/evidence/rftoolsbuilder-e2e/bundle-game-build-grayscale.log` |
+| in-game | the four legs above | `PASS` + `EXIT:0`; grayscale-selftest and control `EXIT:1`; chunkload `PASS` | `../_shared/evidence/rftoolsbuilder-e2e/*.log` |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict`, `check-e2e-logs.py rftoolsbuilder-e2e --strict` | exit 0, both (run after this section) | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
 ## Next slice
 
-**Family:** (a) the projector grayscale toggle (slice-18 gap, named in slice 22's *Next
-slice* as the smallest expressible neighbour in the map-colour family): a
-`/rftoolsbuilder projector gray` selection modulating the plane tint to luminance, proven
-by a screenshot read by eye (grey planes where the formula frame shows purple) with parsed
-`projecting 45 cells` unchanged in the same run; or (b) the map-colour planes re-checked at
-the **next pin only** (`blocked(MapColor id-to-RGB table)` at `11cd443`, slice 22). Gap
-lines: slice 22's verdicts and slice 18's *"scanline/grayscale/sound/auto-rotate/
-render-models toggle not ported"*. Why it fits the tier: the same pure-rule + submit shape
-as slices 19–20 — one pure luminance rule in `runtime.rs`, one tint branch in the submit.
-Exact in-game assertion: slice 19's formula frame with the gray selection on — parsed
-`projecting 27 cells` **and** a screenshot read by eye showing grey plane cubes where the
-purple `COL_DEFAULT` cubes show with it off, vision agreeing with the parsed count, scan
-hologram and Builder replay unchanged (27/45) in the same run; slice 20's ghost leg stays
-`projecting 45 cells`. Beside both, the pin-gated re-checks stay next-pin only — the card
-screen (`GuiShapeCard`, still `blocked(no item-scoped screen hook at 11cd443)`) and spawn
-protection (still `blocked(no mayInteract handle at 11cd443)`); briefs must **not**
-re-dispatch either at `11cd443`. Publishing stays the orchestrator's (`Update
-rftoolsbuilder 0.2.22` appended to PR #1827); this slice made no registry/PR API call.
+**Family:** the projector **auto-rotate** toggle (slice-18 gap remainder:
+*"scanline/grayscale/sound/auto-rotate/render-models toggle not ported"* — grayscale
+landed in slice 24; auto-rotate is the next toggle in the same family and the same
+shape: a saved bool on the projector, set by a command mirroring `on|off|grayon`, fed
+by the existing tick's angle step and read back through the byte-stable
+`projectorstatus` line). Gate first against the jar: cite `ProjectorTileEntity`'s
+`autoRotate` field (default false), its tick-side angle advance while projecting,
+and the submit pose's `rotateY(angle)` consumption; pin the angle-advance rule as a
+pure function (`runtime`) before writing glue. Exact in-game assertion: with a plain
+formula card loaded, parsed `projecting 27 cells` **and** parsed angle values that
+advance between two status reads taken ticks apart with auto-rotate on (and hold
+steady with it off, same run), plus the slice-19 formula screenshot still agreeing
+with the parsed count; scan and Builder replays (27/45) unchanged in the same run.
+Why it fits the tier: the same pure-rule + tick + submit shape as slices 18–20 and
+24 — no new block, renderer or surface. Beside it the map-colour planes stay
+**next-pin only** (`blocked(MapColor id-to-RGB table)` at `11cd443`, slice 22 —
+greyscale there included), and the card screen (`GuiShapeCard`, still
+`blocked(no item-scoped screen hook at 11cd443)`) and spawn protection (still
+`blocked(no mayInteract handle at 11cd443)`) stay next-pin only; briefs must **not**
+re-dispatch any of those at `11cd443`. Publishing stays the orchestrator's (`Update
+rftoolsbuilder 0.2.23` appended to PR #1827); this slice made no registry/PR API call.

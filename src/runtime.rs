@@ -970,6 +970,39 @@ pub const PROJECTOR_DEFAULT_COLOUR: [f32; 3] = [0.5, 0.3, 0.5];
 /// `BlockEntityDrawContext::cube` takes.
 pub const PROJECTOR_DEFAULT_TINT: u32 = 0x007F_4C7F;
 
+/// The grayscale of [`PROJECTOR_DEFAULT_COLOUR`] packed the same way:
+/// `0.21*0.5 + 0.72*0.3 + 0.07*0.5 = 0.356`, packed `0x5A5A5A`.
+pub const PROJECTOR_GREY_TINT: u32 = 0x005A_5A5A;
+
+/// `ShapeRenderer.renderPlaneImmediate`'s grayscale branch: the jar weights
+/// the colour `0.21*r + 0.72*g + 0.07*b` (f32, that order) and draws the
+/// luminance on every channel when the projector's `grayscale` flag is on.
+#[must_use]
+pub fn projector_grey_colour(colour: [f32; 3]) -> [f32; 3] {
+    let lum = 0.21 * colour[0] + 0.72 * colour[1] + 0.07 * colour[2];
+    [lum, lum, lum]
+}
+
+/// Pack a colour as the `0xRRGGBB` tint `BlockEntityDrawContext::cube` takes,
+/// each channel truncated from `channel * 255` (the packing that reproduces
+/// [`PROJECTOR_DEFAULT_TINT`] from [`PROJECTOR_DEFAULT_COLOUR`]).
+#[must_use]
+pub fn projector_tint(colour: [f32; 3]) -> u32 {
+    let pack = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0) as u32;
+    (pack(colour[0]) << 16) | (pack(colour[1]) << 8) | pack(colour[2])
+}
+
+/// The tint a palette-value-0 plane draws with: the jar's `COL_DEFAULT`
+/// purple, or its grayscale when the projector's toggle is on.
+#[must_use]
+pub fn projector_plane_tint(grayscale: bool) -> u32 {
+    if grayscale {
+        PROJECTOR_GREY_TINT
+    } else {
+        PROJECTOR_DEFAULT_TINT
+    }
+}
+
 /// One cell the projector draws for a held card, in projector-local block
 /// coordinates (the shape centred on the projector, as the jar's
 /// `getRenderPositions` enumerates `x - dim/2 .. dim/2`).
@@ -6030,5 +6063,61 @@ mod tests {
         // is 0x7F4C7F.
         assert_eq!(PROJECTOR_DEFAULT_COLOUR, [0.5, 0.3, 0.5]);
         assert_eq!(PROJECTOR_DEFAULT_TINT, 0x007F_4C7F);
+    }
+
+    #[test]
+    fn the_jars_grayscale_luminance_weights_are_021_072_007() {
+        // `ShapeRenderer.renderPlaneImmediate`: when the projector's
+        // `grayscale` flag is on, a plane's colour becomes
+        // lum = 0.21*r + 0.72*g + 0.07*b (f32, that order), then r = g = b = lum.
+        assert_eq!(projector_grey_colour([1.0, 0.0, 0.0]), [0.21, 0.21, 0.21]);
+        assert_eq!(projector_grey_colour([0.0, 1.0, 0.0]), [0.72, 0.72, 0.72]);
+        assert_eq!(projector_grey_colour([0.0, 0.0, 1.0]), [0.07, 0.07, 0.07]);
+        assert_eq!(projector_grey_colour([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        let white = projector_grey_colour([1.0, 1.0, 1.0]);
+        assert!(
+            white.iter().all(|channel| (channel - 1.0).abs() < 1e-6),
+            "white stays white under the jar weights: {white:?}"
+        );
+    }
+
+    #[test]
+    fn grayscale_maps_col_default_to_the_jars_grey() {
+        // 0.21*0.5 + 0.72*0.3 + 0.07*0.5 = 0.356: the plain formula card's
+        // purple planes draw grey when the toggle is on.
+        let grey = projector_grey_colour(PROJECTOR_DEFAULT_COLOUR);
+        assert_eq!(grey[0], grey[1], "grey channels are equal: {grey:?}");
+        assert_eq!(grey[1], grey[2], "grey channels are equal: {grey:?}");
+        assert!(
+            (grey[0] - 0.356).abs() < 0.001,
+            "COL_DEFAULT greys to 0.356, got {}",
+            grey[0]
+        );
+        assert_eq!(projector_tint(grey), PROJECTOR_GREY_TINT);
+        assert_eq!(PROJECTOR_GREY_TINT, 0x005A_5A5A);
+    }
+
+    #[test]
+    fn the_tint_packing_matches_the_jars_col_default() {
+        // The packing slice 19 uses (channel*255 truncated) reproduces the
+        // hand-packed COL_DEFAULT tint, so the grey tint packed the same way
+        // is the jar's grey.
+        assert_eq!(
+            projector_tint(PROJECTOR_DEFAULT_COLOUR),
+            PROJECTOR_DEFAULT_TINT
+        );
+    }
+
+    #[test]
+    fn the_tint_selector_honours_the_grayscale_toggle() {
+        // Default off (the jar constructor's `grayscale = false`): COL_DEFAULT.
+        // On (GRAYON): the grey of COL_DEFAULT.
+        assert_eq!(projector_plane_tint(false), PROJECTOR_DEFAULT_TINT);
+        assert_eq!(projector_plane_tint(true), PROJECTOR_GREY_TINT);
+        assert_ne!(
+            projector_plane_tint(true),
+            projector_plane_tint(false),
+            "the toggle must change the drawn tint"
+        );
     }
 }

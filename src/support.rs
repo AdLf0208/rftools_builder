@@ -35,16 +35,16 @@ use crate::runtime::{
     LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK, MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST,
     MOV_SLOT_DONE, MOV_SLOT_FLAGS, MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF,
     MOVER_CONTROLLER_RECEIVE, MOVER_HAS_CARD, MOVER_MOVING, MoverStatus,
-    PROJECTOR_DEFAULT_OFFSET_INT, PROJECTOR_DEFAULT_SCALE_INT, PROJECTOR_DEFAULT_TINT, Progress,
-    ProjectorStatus, QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal,
-    RefusalReason, SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF, SHIELD_MAX_SIZE,
-    SHIELD_RECEIVE_PER_TICK, Scan, Shape, ShapeOperation, ShieldMode, Status, SupportStatus,
-    Voiding, adjusted_cost, arrival_flags, arrived, cell_cost, chamber_cost, chamber_line,
-    chamber_plan, charge_permitted, composer_children, composer_line, controller_line, energy_line,
-    filter_match, filter_skip_cost, fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at,
-    gui_energy_data, gui_restart, gui_slot_positions, mover_available, mover_line, moving_position,
-    power_per_move, projector_line, projector_plane_cells, projector_scale_of_int, projector_step,
-    replace_permitted, scanner_clamp_dimension, scanner_clamp_offset, scanner_line,
+    PROJECTOR_DEFAULT_OFFSET_INT, PROJECTOR_DEFAULT_SCALE_INT, Progress, ProjectorStatus,
+    QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal, RefusalReason,
+    SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF, SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape,
+    ShapeOperation, ShieldMode, Status, SupportStatus, Voiding, adjusted_cost, arrival_flags,
+    arrived, cell_cost, chamber_cost, chamber_line, chamber_plan, charge_permitted,
+    composer_children, composer_line, controller_line, energy_line, filter_match, filter_skip_cost,
+    fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart,
+    gui_slot_positions, mover_available, mover_line, moving_position, power_per_move,
+    projector_line, projector_plane_cells, projector_plane_tint, projector_scale_of_int,
+    projector_step, replace_permitted, scanner_clamp_dimension, scanner_clamp_offset, scanner_line,
     scanner_progress, shield_line, shield_powered, shield_rf_per_tick, shield_spike_damage,
     shield_spike_rf, shield_volume, source_to_dest, step_delta, tank_after, total_ticks,
 };
@@ -386,6 +386,9 @@ const K_PROJ_SCALE: &str = "projScale";
 const K_PROJ_SCALE_DEST: &str = "projScaleDest";
 const K_PROJ_ANGLE: &str = "projAngle";
 const K_PROJ_ANGLE_DEST: &str = "projAngleDest";
+/// The jar's own saved key for the projector's grayscale toggle
+/// (`ProjectorTileEntity` saves the field as `"grayscale"`).
+const K_PROJ_GRAYSCALE: &str = "grayscale";
 /// Cells drawn by one projector submit at most; a scan volume past the cap is
 /// drawn truncated (the jar sends planes per cell over the network instead).
 const PROJECTOR_MAX_DRAW_CELLS: usize = 8192;
@@ -5901,6 +5904,8 @@ struct ProjState {
     scale_dest: i32,
     angle: i32,
     angle_dest: i32,
+    /// `grayscale`: the GRAYON/GRAYOFF toggle (jar default false).
+    grayscale: bool,
 }
 
 fn proj_state(nbt: &Compound) -> ProjState {
@@ -5918,6 +5923,8 @@ fn proj_state(nbt: &Compound) -> ProjState {
         scale_dest: int(K_PROJ_SCALE_DEST, PROJECTOR_DEFAULT_SCALE_INT),
         angle: int(K_PROJ_ANGLE, 0),
         angle_dest: int(K_PROJ_ANGLE_DEST, 0),
+        // The jar constructor defaults `grayscale` off; an absent field is that.
+        grayscale: matches!(nbt.get(&key!(K_PROJ_GRAYSCALE)), Some(Tag::Byte(1))),
     }
 }
 
@@ -5933,6 +5940,7 @@ fn put_proj_state(nbt: &mut Compound, state: &ProjState) {
     nbt.insert(key!(K_PROJ_SCALE_DEST), Tag::Int(state.scale_dest));
     nbt.insert(key!(K_PROJ_ANGLE), Tag::Int(state.angle));
     nbt.insert(key!(K_PROJ_ANGLE_DEST), Tag::Int(state.angle_dest));
+    nbt.insert(key!(K_PROJ_GRAYSCALE), Tag::Byte(i8::from(state.grayscale)));
 }
 
 /// One projector tick (`tickServer`): the redstone operations are not carried
@@ -5952,6 +5960,7 @@ fn projector_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_
         scale_dest: state.scale_dest,
         angle: projector_step(state.angle, state.angle_dest),
         angle_dest: state.angle_dest,
+        grayscale: state.grayscale,
     };
     let changed = stepped.offset != state.offset
         || stepped.scale != state.scale
@@ -5993,10 +6002,13 @@ const PROJECTOR_PLANE_SPRITE: &str = "rftoolsbuilder:block/projector_plane";
 /// jar's `renderBlockModels` mode); a plain or composition card draws its
 /// plane cells (`runtime::projector_plane_cells`) as tinted cubes — the
 /// jar's coloured planes, whose colour for a palette value of 0 is
-/// `COL_DEFAULT` ([`runtime::PROJECTOR_DEFAULT_TINT`]); a composition cell
+/// `COL_DEFAULT` ([`runtime::projector_plane_tint`]), or its grayscale
+/// luminance when the projector's toggle is on (the jar's
+/// `renderPlaneImmediate` grayscale branch); a composition cell
 /// whose winning child carries a ghost block draws that block's model
-/// instead (slice 20). Scanline, grayscale, sound and auto-rotate are not
-/// carried.
+/// instead (slice 20), and scan volumes draw block models — neither is
+/// grayscaled, as in the jar's `renderBlockModels` path. Scanline, sound
+/// and auto-rotate are not carried.
 fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     if !matches!(
         event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
@@ -6074,7 +6086,7 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
                 [0.0, 0.0, 0.0],
                 [16.0, 16.0, 16.0],
                 [Some(face); 6],
-                PROJECTOR_DEFAULT_TINT,
+                projector_plane_tint(state.grayscale),
             );
             event.draw.pop();
         }
@@ -6082,9 +6094,9 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
     event.draw.pop();
 }
 
-/// `/rftoolsbuilder projector <pos> load|unload|on|off`.
+/// `/rftoolsbuilder projector <pos> load|unload|on|off|grayon|grayoff`.
 fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
-    let usage = "usage: /rftoolsbuilder projector <x> <y> <z> <load|unload|on|off>";
+    let usage = "usage: /rftoolsbuilder projector <x> <y> <z> <load|unload|on|off|grayon|grayoff>";
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         return usage.to_owned();
     };
@@ -6152,6 +6164,24 @@ fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) 
             }
             hud_sync(host, pos);
             format!("Projector {}", if active { "on" } else { "off" })
+        }
+        "grayon" | "grayoff" => {
+            // The jar's GRAYON/GRAYOFF opcodes: idempotent set of the
+            // `grayscale` field, then a projection refresh + client sync
+            // (here `hud_sync` pushes the saved state the submit reads).
+            let grayscale = mode == "grayon";
+            if !edit_saved(host, pos, |nbt| {
+                let mut state = proj_state(nbt);
+                state.grayscale = grayscale;
+                put_proj_state(nbt, &state);
+            }) {
+                return "the projector state could not be saved".to_owned();
+            }
+            hud_sync(host, pos);
+            format!(
+                "Projector grayscale {}",
+                if grayscale { "on" } else { "off" }
+            )
         }
         _ => usage.to_owned(),
     }
@@ -6644,5 +6674,30 @@ mod tests {
         assert_eq!(ShieldMode::from_name("other"), None);
         assert_eq!(ShieldMode::Generic.damage_type(), "minecraft:generic");
         assert_eq!(ShieldMode::Player.damage_type(), "minecraft:player");
+    }
+
+    #[test]
+    fn the_projector_grayscale_toggle_defaults_off_and_round_trips() {
+        // The jar constructor defaults `grayscale` false and saves it under
+        // the key "grayscale"; an absent field reads as that default, and the
+        // toggle GRAYON sets survives the saved compound the submit reads.
+        let empty = Compound::new();
+        assert!(
+            !proj_state(&empty).grayscale,
+            "absent field is the jar default"
+        );
+        let mut nbt = Compound::new();
+        let mut state = proj_state(&empty);
+        state.grayscale = true;
+        put_proj_state(&mut nbt, &state);
+        assert_eq!(
+            nbt.get(&key!("grayscale")),
+            Some(&Tag::Byte(1)),
+            "saved under the jar's own key"
+        );
+        assert!(proj_state(&nbt).grayscale);
+        // The client update tag carries the same state the submit reads.
+        let tag = projector_update_tag(&nbt);
+        assert!(proj_state(&tag).grayscale);
     }
 }
