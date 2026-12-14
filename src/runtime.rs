@@ -1022,6 +1022,23 @@ pub fn projector_plane_tint(grayscale: bool) -> u32 {
     }
 }
 
+/// The jar's `ScannerConfiguration.baseProjectorVolume` default: "The volume
+/// for the projector sound (0.0 is off)".
+pub const PROJECTOR_SOUND_VOLUME: f32 = 0.4;
+
+/// The volume the projector's `sound` toggle (jar default on) selects: the
+/// config volume while on, silence while off. The jar defines no playback
+/// consumer for the toggle (slice-27 gate), so this pins the toggle + config
+/// rule without inventing a sound event the jar does not register.
+#[must_use]
+pub fn projector_sound_volume(sound_on: bool) -> f32 {
+    if sound_on {
+        PROJECTOR_SOUND_VOLUME
+    } else {
+        0.0
+    }
+}
+
 /// One cell the projector draws for a held card, in projector-local block
 /// coordinates (the shape centred on the projector, as the jar's
 /// `getRenderPositions` enumerates `x - dim/2 .. dim/2`).
@@ -6166,6 +6183,22 @@ mod tests {
             projector_plane_tint(true),
             projector_plane_tint(false),
             "the toggle must change the drawn tint"
+        );
+    }
+
+    #[test]
+    fn the_projector_sound_volume_is_the_jars_config_default_gated_by_the_toggle() {
+        // The jar's `ScannerConfiguration.baseProjectorVolume` default is 0.4
+        // ("The volume for the projector sound (0.0 is off)"), and the
+        // projector's `sound` toggle defaults on: on plays at that volume,
+        // off is silent.
+        assert_eq!(PROJECTOR_SOUND_VOLUME, 0.4);
+        assert_eq!(projector_sound_volume(true), PROJECTOR_SOUND_VOLUME);
+        assert_eq!(projector_sound_volume(false), 0.0);
+        assert_ne!(
+            projector_sound_volume(true),
+            projector_sound_volume(false),
+            "the toggle must select between the jar volume and silence"
         );
     }
 }

@@ -393,6 +393,9 @@ const K_PROJ_GRAYSCALE: &str = "grayscale";
 /// The jar's own saved key for the projector's auto-rotate toggle
 /// (`ProjectorTileEntity` saves the field as `"rot"`).
 const K_PROJ_AUTOROTATE: &str = "rot";
+/// The jar's own saved key for the projector's sound toggle
+/// (`ProjectorTileEntity` saves the field as `"sound"`, GUI `PARAM_SOUND`).
+const K_PROJ_SOUND: &str = "sound";
 /// Cells drawn by one projector submit at most; a scan volume past the cap is
 /// drawn truncated (the jar sends planes per cell over the network instead).
 const PROJECTOR_MAX_DRAW_CELLS: usize = 8192;
@@ -5912,6 +5915,8 @@ struct ProjState {
     grayscale: bool,
     /// `autoRotate`: the auto-rotate toggle (jar default false).
     auto_rotate: bool,
+    /// `sound`: the sound toggle (jar default true, contains-guarded load).
+    sound: bool,
 }
 
 fn proj_state(nbt: &Compound) -> ProjState {
@@ -5933,6 +5938,10 @@ fn proj_state(nbt: &Compound) -> ProjState {
         grayscale: matches!(nbt.get(&key!(K_PROJ_GRAYSCALE)), Some(Tag::Byte(1))),
         // The jar constructor defaults `autoRotate` off; an absent field is that.
         auto_rotate: matches!(nbt.get(&key!(K_PROJ_AUTOROTATE)), Some(Tag::Byte(1))),
+        // The jar defaults `sound` on and both loads are contains-guarded
+        // (`!contains("sound") || getBoolean("sound")`): only an explicit
+        // off byte reads off — the `active` read shape above.
+        sound: !matches!(nbt.get(&key!(K_PROJ_SOUND)), Some(Tag::Byte(0))),
     }
 }
 
@@ -5953,6 +5962,7 @@ fn put_proj_state(nbt: &mut Compound, state: &ProjState) {
         key!(K_PROJ_AUTOROTATE),
         Tag::Byte(i8::from(state.auto_rotate)),
     );
+    nbt.insert(key!(K_PROJ_SOUND), Tag::Byte(i8::from(state.sound)));
 }
 
 /// One projector tick (`tickServer`): the redstone operations are not carried
@@ -5978,6 +5988,7 @@ fn projector_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_
         angle_dest: state.angle_dest,
         grayscale: state.grayscale,
         auto_rotate: state.auto_rotate,
+        sound: state.sound,
     };
     let changed = stepped.offset != state.offset
         || stepped.scale != state.scale
@@ -6024,9 +6035,12 @@ const PROJECTOR_PLANE_SPRITE: &str = "rftoolsbuilder:block/projector_plane";
 /// `renderPlaneImmediate` grayscale branch); a composition cell
 /// whose winning child carries a ghost block draws that block's model
 /// instead (slice 20), and scan volumes draw block models — neither is
-/// grayscaled, as in the jar's `renderBlockModels` path. Scanline and sound
-/// are not carried; the synced angle already carries auto-rotate's advance
-/// (the tick above), so the pose rotates as the jar's does.
+/// grayscaled, as in the jar's `renderBlockModels` path. Scanline is not
+/// carried (no additive-blend submit at this pin — slices 26/27); the sound
+/// toggle is carried as saved state + command only (the jar defines no
+/// playback consumer for it — slice 27 gate); the synced angle already
+/// carries auto-rotate's advance (the tick above), so the pose rotates as
+/// the jar's does.
 fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     if !matches!(
         event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
@@ -6113,10 +6127,10 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
 }
 
 /// `/rftoolsbuilder projector <pos>
-/// load|unload|on|off|grayon|grayoff|rotateon|rotateoff`.
+/// load|unload|on|off|grayon|grayoff|rotateon|rotateoff|soundon|soundoff`.
 fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
     let usage = "usage: /rftoolsbuilder projector <x> <y> <z> \
-                 <load|unload|on|off|grayon|grayoff|rotateon|rotateoff>";
+                 <load|unload|on|off|grayon|grayoff|rotateon|rotateoff|soundon|soundoff>";
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         return usage.to_owned();
     };
@@ -6227,6 +6241,24 @@ fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) 
                 "Projector auto-rotate {}",
                 if auto_rotate { "on" } else { "off" }
             )
+        }
+        "soundon" | "soundoff" => {
+            // The jar's GUI `PARAM_SOUND` toggle (there is no opcode for
+            // sound): an idempotent set of the `sound` field, then a client
+            // sync — and, unlike the GRAY arm, no projection refresh, as in
+            // the jar's `applySettings`. The jar defines no playback
+            // consumer for the field (slice-27 gate), so nothing is played:
+            // the toggle surface is carried, not a sound invented for it.
+            let sound = mode == "soundon";
+            if !edit_saved(host, pos, |nbt| {
+                let mut state = proj_state(nbt);
+                state.sound = sound;
+                put_proj_state(nbt, &state);
+            }) {
+                return "the projector state could not be saved".to_owned();
+            }
+            hud_sync(host, pos);
+            format!("Projector sound {}", if sound { "on" } else { "off" })
         }
         _ => usage.to_owned(),
     }
@@ -6768,5 +6800,35 @@ mod tests {
         assert!(proj_state(&nbt).auto_rotate);
         let tag = projector_update_tag(&nbt);
         assert!(proj_state(&tag).auto_rotate);
+    }
+
+    #[test]
+    fn the_projector_sound_toggle_defaults_on_and_round_trips() {
+        // The jar constructor defaults `sound` true and both loads are
+        // contains-guarded (`!contains("sound") || getBoolean("sound")`), so
+        // an absent field reads on; the toggle set survives the saved
+        // compound under the jar's own key and the client update tag.
+        let empty = Compound::new();
+        assert!(
+            proj_state(&empty).sound,
+            "absent field is the jar default (on)"
+        );
+        let mut nbt = Compound::new();
+        let mut state = proj_state(&empty);
+        state.sound = false;
+        put_proj_state(&mut nbt, &state);
+        assert_eq!(
+            nbt.get(&key!("sound")),
+            Some(&Tag::Byte(0)),
+            "saved under the jar's own key"
+        );
+        assert!(!proj_state(&nbt).sound);
+        let tag = projector_update_tag(&nbt);
+        assert!(!proj_state(&tag).sound);
+        // And back on: an explicit off byte is the only way the readout is off.
+        state.sound = true;
+        put_proj_state(&mut nbt, &state);
+        assert_eq!(nbt.get(&key!("sound")), Some(&Tag::Byte(1)));
+        assert!(proj_state(&nbt).sound);
     }
 }

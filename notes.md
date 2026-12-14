@@ -4646,3 +4646,398 @@ still `blocked(no item-scoped screen hook at 11cd443)`) and spawn protection
 briefs must **not** re-dispatch any of those at `11cd443`. Publishing stays
 the orchestrator's (`Update rftoolsbuilder 0.2.24` appended to PR #1827);
 this slice made no registry/PR API call.
+
+## Slice 26 (audit-only, no version, 2026-12-14) — the projector scanline gate
+
+The family this slice answers, verbatim from slice 25's *Next slice* (the slice-18
+gap remainder *"scanline/grayscale/sound/auto-rotate/render-models toggle not
+ported"* — grayscale slice 24, auto-rotate slice 25): gate scanline
+default-on/`"scan"` semantics and `renderPlaneImmediate` consumption first; exact
+assertion if pixel-visible, else precise `blocked(<symbol>)` keeping 0.2.24 green.
+Gate first, per part, before any edit; the artefact overruled the brief's
+anticipated shape (no row skipping/darkening exists — see below). Audit-only
+complete (the brief's sanctioned outcome when the effect is not pixel-visible/
+expressible): **no code changed, no version bumped** (0.2.25 verified unused — no
+record in the manifests, notes or registry entry — and not taken, since nothing
+lands). The delivered package stays **0.2.24, 185,210 B, sha256
+`d7da1bbb5d7298f72d8abfcdffdbf298660c0e76be4d77533766e693af12e0a3`** (re-verified on
+disk). Class `content`, tier `deep` as every slice; this briefed slice ran at pin
+`11cd443` (in-flight slices finish as briefed). Full gate log:
+`../_shared/evidence/rftoolsbuilder-scanline/gate-scanline.log` (`javap -p -c` over
+`ProjectorTileEntity`, `ProjectorRenderer`, `GuiProjector`, `ProjectorOpcode`,
+`ShapeRenderer`, `RenderData$RenderPlane`, `ScannerConfiguration` in the
+1,054,376-B jar; pin surfaces quoted from the 11cd443 SDK and pin checkout).
+
+### Gate first (per part, before any edit)
+
+| Part | Jar facts | Pin verdict at 11cd443 |
+|---|---|---|
+| Toggle field | `ProjectorTileEntity.scanline` (slot #138), constructor default **true** (bytecode 78-80 `iconst_1`) | storage PASS-shape (below) |
+| Saved key / default | NBT boolean **`"scan"`** (`saveAdditional`, `saveClientData`); load in both is contains-guarded: `!contains("scan") \|\| getBoolean("scan")`, so absent reads **true** (gate log cites both loads) | a `ProjState` bool reusing the `active` absent-true read shape would carry it — storage is not the blocker |
+| Toggle submit path | **No scanline opcode** (`ProjectorOpcode` SCAN arm only calls `refreshProjectionData()` + `markDirtyClient()`); GUI `PARAM_SCAN` = `Key<Boolean>("scan")`, `applySettings` sets the field and the changed flag — and, unlike the GRAY/RENDERMODELS arms, does **not** call `refreshProjectionData()`. GUI tooltip: *"Enable visual scanlines when the scan refreshes"* | a `scanon\|scanoff` command mirroring `grayon` would carry the flag; but toggling alone refreshes nothing in the jar either |
+| Consumption (`renderPlaneImmediate`) | The flag **never reaches `renderPlaneImmediate`** in the world path: its booleans are `(grayscale, guiAlpha)` (world callers pass `(grayscale, iconst_0)`; alpha 0.5/0.9 selector inside). There is no row skipping and no darkening keyed on scanline | the brief's anticipated pixel rule does not exist in the artefact |
+| Actual consumption | `renderFacesInWorld`/`renderBlockModelsInWorld`: per plane, after the normal draw, **only while flashing** the same plane is drawn a second time under `_blendFunc(1, 1)` (additive, GL_ONE/GL_ONE). A plane stamps `flashBirthtime` on its first render after a data refresh (`markFlashRendered` on 0, reset by `markUpdated`); `isFlashing` holds for `projectorFlashTimeout` ms — config default **400** (`ScannerConfiguration`, "the amount of milliseconds that a scanline 'flash' will exist on the client") | **FAIL (the effect)** — below |
+| Steady state (derived) | After the 400 ms window, ON and OFF frames are **pixel-identical in the jar itself**; toggling the flag does not refresh, so a steady on/off screenshot pair cannot differ | the brief's exact assertion (steady bbox-count change) is not upstream behaviour |
+| Submit draw at the pin | `BlockEntityDrawContext` (24 methods, surface `trait:BlockEntityDrawContext`) has **no blend setter**; `cube`/`quad` tint is `0xRRGGBB` (no alpha) and the host bakes cube faces `force_translucent: false` (pin `native_block_entity_draw.rs`, `native_draw_cube`) — a duplicate submit is opaque, depth-equal, same-colour: pixel-identical, not the jar's additive second draw. `model()` ARGB alpha covers only tint-index faces of standalone models (planes here are `cube` sprites, slice 19); `terrain_model` is opaque; `fluid_box`/`set_glint` are not an additive cube duplicate. Timing reads exist (`game_time`/`animation_time`) but this port's submit has no per-plane birthtime/refresh lifecycle to gate, and a substitute brightened tint would invent a rule whose bbox count is not derivable (additive over background ≠ replacement tint) | **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 11cd443)`** |
+| Non-submit alternative | `WorldDrawContext::pipeline_quads` + `PipelineBlend::Additive` + `register_render_pipelines` exist at the pin, but need a WGSL asset (`shaders/pipeline/<name>.wgsl`), client-setup resolution, a world-draw hook and mod-side pose/flash-state replication — a new renderer, not the brief's minimal submit effect; and the steady-screenshot assertion still cannot hold (400 ms window vs harness timing) | checked and rejected for this slice; recorded for the next-pin recheck |
+
+Deviation recorded: none shipped. A saved `scan` bool alone would be an inert flag
+with no steady-state visible effect (the jar's own steady state), so it is not
+carried; shipping a steady brightened-tint rule would invent mechanics the jar
+does not have. Sound and render-models toggles are untouched by this slice.
+
+### In game (recheck of the unchanged 0.2.24 binary, same run)
+
+The full package leg was re-run fresh on a bundle game rebuilt from the unchanged
+sources (`native-11cd443-86b7c4c9081a`, `e2e-package.log`): **PASS + EXIT:0**, with
+the parsed lines the neighbouring slices proved, in the same run —
+`projecting 27 cells` (formula and scan), grayon pixels
+`{"purple_off": 63848, "purple_on_in_bbox": 1890, "grey_on_in_bbox": 74379, "bbox": [535, 0, 1223, 233]}`
+(byte-identical to slice 25), auto-rotate parsed `angle 20 -> 48` on and `56 -> 56`
+off, ghost `projecting 45 cells`, chargegate owner-charges after guest refusals
+(`0 -> 100000 FE` mover/shield/chamber), quarry `27 quarried, 2 voided`, void
+`27 quarried, 27 voided`, replace `replacing with minecraft:cobblestone`. The
+chunk-load leg re-ran green in its own run (`e2e-chunkload.log`: both rigs force,
+hold and release their own tickets, `PASS + EXIT:0`). Vision, by eye, each frame
+read-opened: `e2e-projector-formula.png` shows the flat purple COL_DEFAULT volume
+top-centre over `projecting 27 cells … angle 0`; `e2e-projector-grey.png` shows the
+same volume dark grey over `Projector grayscale on` and the same 27-cell readout;
+`e2e-projector-scan.png` shows the textured stone scan volume over the 27-cell
+readout; `e2e-projector-ghost.png` shows the plain child's purple face adjoining the
+ghost child's textured stone face over `projecting 45 cells … angle 0`. Vision and
+parsed counts agree in every frame. No screenshot is claimed for scanline — there
+is no steady-state scanline frame to capture, which is the gate's point, stated
+explicitly. No `SELFTEST=scanline` leg exists: there is no scanline behaviour to
+invert in an audit-only slice, and a leg that always fails would prove nothing
+(slice-22 precedent).
+
+One discarded attempt is recorded for honesty: the first recheck run failed the
+grayscale pixel assertion (`FAIL: purple planes survived grayscale on: 7485 of
+69443 purple pixels remain`, bbox `[535, 0, 1223, 719]`, EXIT:1) because that
+frame's off-image purple bbox ran to the bottom of the screen — the player's
+purple sleeve at bottom-right entered the count (vision on the saved flake frames:
+the grey frame's volume *is* grey top-centre; the surviving purple is the sleeve).
+The rerun passed byte-identical to slice 25 (63,848 → 1,890); no assertion was
+weakened (`../_shared/evidence/rftoolsbuilder-scanline/e2e-package-greyflake1.log`).
+
+**Coverage — the scanline family (this slice):**
+
+| family | status | proof |
+|---|---|---|
+| `scanline` field default on, saved `"scan"` (contains-guarded load default true) | **PASS surface, idle** | gate log citations; no consumer shipped — the effect below is blocked, so the flag alone would be inert |
+| Toggle submit (no opcode; GUI `PARAM_SCAN`, no refresh on toggle) | **not carried** | behind the blocked effect; a `scanon` command would set a flag nothing renders differently in steady state |
+| Flash consumption (400 ms additive duplicate after a plane refresh; steady-state identical) | **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 11cd443)`** | gate log: `renderFacesInWorld`/`renderBlockModelsInWorld` flash gate + `RenderPlane` timing + pin trait/host quotes; derived steady-state identity |
+| `renderPlaneImmediate` row/darkening rule | **does not exist upstream** | its booleans are `(grayscale, guiAlpha)`; recorded so no later brief re-briefs it as darkening |
+| scan 27 / ghost 45 / grayscale / auto-rotate / chargegate / quarry / void / replace legs | **tested** (recheck, same run) | parsed lines quoted above; four projector frames read by eye agreeing |
+| chunk-load leg | **tested** (recheck, own run) | `e2e-chunkload.log` PASS + EXIT:0, both rigs' tickets |
+| sound / renderBlockModels toggles | **not ported** (unchanged) | slice-18 gap, remainder; next-slice candidate below |
+
+### Ladder (audit-only: no package step, by design)
+
+Forwarding (`BUILD_LOCAL` unset, remote runner first per step): test, clippy and
+fmt check **all forwarded green this slice**. Scoped-local (`BUILD_LOCAL=1`) only
+where a forwarded attempt is logged failing, as in slices 24–25: `bundle-game.sh`
+(forwarded attempts: wrong-cwd relative path exit 127, then `no control game at
+/home/deepseek/.cache/horizon-e2e/0a875da/control` exit 1,
+`bundle-game-forwarded-attempt*.log`; no launcher/control game on the remote), and
+the e2e legs (forwarded `build-slot.sh e2e` attempts failed remote-missing-bundle,
+exit 1, `e2e-forwarded-attempt.log` / `e2e-chunkload-forwarded-attempt.log`; the
+legs then ran through `build-slot.sh run --step e2e`, never forwarded). Slot
+`status` first showed no orphan rftoolsbuilder lease to adopt. Evidence:
+`../_shared/evidence/rftoolsbuilder-scanline/` (gate, sdk-test, clippy, fmt,
+recipe-guard, verify-package, bundle/e2e forwarded attempts, greyflake logs);
+e2e logs + screenshots in `../_shared/evidence/rftoolsbuilder-e2e/`.
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| unit tests | `cargo test --offline`, forwarded | `141 passed; 0 failed` (unchanged), `TEST_EXIT:0` | `sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings`, forwarded | exit 0, 0 warnings | `clippy.log` |
+| formatting | `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs`, forwarded | clean, `FMT_EXIT:0` | `fmt.log` |
+| recipe guard | `python3 tools/check_recipes.py` | `recipes PASS: 3 carried recipe files …` | `recipe-guard.log` |
+| package gate (bytes unchanged) | `verify-sdk-package.py rftoolsbuilder` | **1/1 verified**, 185,210 B, sha256 `d7da1bbb…a3`, exit 0 | `verify-package.log` |
+| game build | `bundle-game.sh` at 11cd443 (scoped-local, forwarded attempts logged) | `Compiling rftoolsbase (1 of 2)` / `rftoolsbuilder (2 of 2)`, `native-11cd443-86b7c4c9081a` | `../rftoolsbuilder-e2e/bundle-game-build-scanline.log` |
+| in-game recheck | package leg + chunk-load leg on the unchanged 0.2.24 bundle | `PASS` + `EXIT:0` both; first package attempt greyflake `EXIT:1` recorded above, rerun green, assertion unchanged | `../rftoolsbuilder-e2e/e2e-package.log`, `e2e-chunkload.log` |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict`, `check-e2e-logs.py rftoolsbuilder --strict` + `rftoolsbuilder-e2e --strict` | exit 0, all (run after this section) | — |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the projector **scanline** recheck at pin **`7ec3f5b`** — the
+campaign's blocked-recheck rule (a `blocked(...)` slice is re-checked at every new
+pin before other work), and the first job at the new pin for this port. Gap line:
+slice 26's verdict **`blocked(no additive-blend submit
+(BlockEntityDrawContext::set_blend) at 11cd443)`**, with the derived upstream rule
+(400 ms additive flash after a plane refresh, steady-state identical — gate log
+`../_shared/evidence/rftoolsbuilder-scanline/gate-scanline.log`). Gate first against
+the 7ec3f5b SDK: does `trait:BlockEntityDrawContext` or its host cube route gain a
+blend/alpha control (surface sweep + pin `native_draw_cube` read)? If yes, the
+assertion must be built around the *transient* rule the jar actually has (a refresh
+trigger whose flash window the screenshot lands in, with per-plane birthtime state
+on the client) — not around a steady on/off pair, which upstream itself renders
+identical; pin that pure flash-window rule in `runtime` before glue. If still
+absent, record the recheck audit-only and move to the **sound toggle** gate (the
+remaining slice-18 toggle after scanline: jar `sound` field default true, saved
+`"sound"`, GUI `PARAM_SOUND` — gate its consumption and the pin's sound surface
+first, same saved-bool + command shape as slices 24–25). Beside both, the
+map-colour planes (`blocked(MapColor id-to-RGB table)` at `11cd443`, slice 22), the
+card screen (`GuiShapeCard`, still `blocked(no item-scoped screen hook at
+11cd443)`) and spawn protection (still `blocked(no mayInteract handle at
+11cd443)`) stay pin-recheck-only; briefs must not re-dispatch any of those at
+`11cd443`. Publishing stays the orchestrator's; this slice made no registry/PR API
+call and changed no package bytes.
+
+## Slice 27 (0.2.25, 2026-12-14) — recut at 7ec3f5b, scanline recheck, projector sound toggle
+
+Three ordered parts: (1) the **recut first** — `horizon-mod.toml`'s
+`[native] horizon` moved `11cd443` → **`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`**
+(the mixins pin `e59da90…`, `package_format` 6 and `content_api` "0.2"
+unchanged), proved on the recut 0.2.24 bytes before any behaviour change;
+(2) the **scanline recheck** at the new pin (slice 26's campaign
+blocked-recheck): the blend sweep finds no additive-blend submit, so the
+slice-26 audit close stands at `7ec3f5b` (below); (3) the **sound toggle**
+gate, landed as the saved-toggle + command surface (the jar defines no
+playback consumer for it — recorded as an upstream defect below). Version
+**0.2.25** (verified unused in the manifests before the bump; the registry
+entry's versions are the orchestrator's and were not touched). Class
+`content`, tier `deep` as every slice. Pin docs booted from
+`ports/_shared/pins/horizon-7ec3f5b/docs/`; slot `status` first showed no
+orphan rftoolsbuilder lease to adopt. Gate logs:
+`../_shared/evidence/rftoolsbuilder-scanlinerecheck/gate-blend-7ec3f5b.log`,
+`gate-sound.log`.
+
+### Recut record (first, on 0.2.24 bytes)
+
+- SDK gate forwarded: `cargo horizon-mod check` → 797 API items, `Made for
+  7ec3f5b.`, exit 0 (`recut-check.log`). No source adaptation was needed:
+  the 141-test baseline is green at the new pin unchanged
+  (`recut-test.log`: `141 passed`), clippy 0 warnings, fmt clean
+  (`recut-clippy.log`, `recut-fmt.log`), recipe guard PASS.
+- Package at 0.2.24 recut: **185,303 B**, sha256
+  `f79f49240364676fa70e4724460b08e0c966e78fcc75d3d045b342c826c2ad84`, built
+  twice byte-identical (`recut-build.log`, `recut-build2.log`, `CMP`
+  identical), file-check `native-1/7ec3f5b…/e59da90…` + fits `7ec3f5b  made
+  for` + `verify-sdk-package.py` 1/1 (`recut-filecheck-fits.log`,
+  `recut-verify-package.log`).
+- In game on recut bytes (bundle `native-7ec3f5b-601eecbd81d7`): the full
+  package leg **PASS + EXIT:0** (`recut-e2e-package.log`: formula 27 cells,
+  grey pixels `61721 → 1890` purple with 71,287 grey in the box, auto-rotate
+  angle 20 → 48 on / 58 → 58 off, ghost 45, chargegate, quarry/void/replace
+  all green in the same run) and the chunk-load leg **PASS + EXIT:0** (both
+  rigs force/hold/release own tickets, `[17,16]` first-ticket poll, `none`
+  after; `recut-e2e-chunkload.log`).
+- Launcher note (campaign-wide, `var/migration/repin-execution-7ec3f5b.md`
+  §4): the released launcher 0.2.109 predates the SDK `calls` asset kind, so
+  the bundle game here was built scoped-local with the pin-built launcher
+  override (`ports/_shared/evidence/silentgear/durability/launcher-bin/horizon-launcher`,
+  sha256 `e74fe449cb68708b…`, built from the pin checkout) via
+  `HORIZON_LAUNCHER_OVERRIDE` after the forwarded bundle attempts failed
+  fresh in this slice (exit 127 wrong relative path, then exit 1
+  remote-missing-control; `bundle-forwarded-attempt*.log`). The bundle
+  harness (`../_shared/evidence/rftoolsbuilder-e2e/bundle-game.sh`) now
+  names pin `7ec3f5b`, launcher 0.2.109 and the
+  `nightly-2026-12-13-7ec3f5b` resources.
+
+### Scanline recheck at 7ec3f5b (blend sweep, per part)
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `BlockEntityDrawContext` methods | **FAIL (unchanged)** — 25 methods vs 24 at `11cd443`: the only addition is `model_frame`; **no `set_blend`** anywhere in the SDK api-source or the pin's modding host (grep-verified, gate log) |
+| `cube`/`quad` tint | `0xRRGGBB` (no alpha), unchanged |
+| Host `native_draw_cube` (pin `native_block_entity_draw.rs:1226`) | still bakes faces `force_translucent: false` (line 1245) — a duplicate additive submit remains opaque/depth-equal/pixel-identical |
+| `model()` ARGB route | alpha covers only tint-index faces of standalone models; projector planes are `cube` sprites (slice 19) — not a plane route |
+| Additive pipeline route | `WorldDrawContext` is method-identical (8 methods); `pipeline_quads` + `PipelineBlend::Additive` + `register_render_pipelines` exist unchanged — still a WGSL world-draw renderer, not the BE submit, and still cannot support the (non-existent) steady pair: rejected exactly as slice 26 |
+
+Verdict: **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 7ec3f5b)`**
+— the slice-26 record stands at the new pin, with the jar semantics of
+slice 26 unchanged (scanline default true key `"scan"`, no refresh on
+apply, additive duplicate draw only in the 400 ms flash window, steady
+frames pixel-identical in the jar). No scanline code shipped; no
+`SELFTEST=scanline` leg exists (nothing to invert — slice-26 precedent).
+
+### Sound gate first (per part, before any edit)
+
+Full log: `../_shared/evidence/rftoolsbuilder-scanlinerecheck/gate-sound.log`
+(`javap -p -c` over `ProjectorTileEntity`/`GuiProjector`/`ProjectorRenderer`/
+`ScannerConfiguration` in the 1,054,376-B jar; upstream source at the
+recorded commit confirms the same field shape):
+
+| Part | Jar facts | Pin verdict at 7ec3f5b |
+|---|---|---|
+| Toggle field | `ProjectorTileEntity.sound` (slot #141), constructor default **true** (bytecode 83-87 `iconst_1`) | **PASS** — a `bool` in `ProjState` + NBT key `"sound"` rides the existing saved-compound + `hud_sync` path |
+| Saved key / default | NBT boolean **`"sound"`** in both save paths; both loads contains-guarded (`!contains("sound") \|\| getBoolean("sound")`) → absent reads **true** | **PASS** — the `active` absent-true read shape in `proj_state` |
+| Toggle submit path | **No sound opcode**; GUI `PARAM_SOUND` = `Key<Boolean>("sound")`, `applySettings` sets the field + changed flag and — unlike the GRAY/RENDERMODELS arms — does **not** call `refreshProjectionData()`. Tooltip: *"Enable sound during visual scan"* | **PASS by command** — `/rftoolsbuilder projector <pos> soundon\|soundoff` idempotent set + `hud_sync`, replies `Projector sound on/off`; no refresh, as in the jar |
+| Consumption | **`isSound()` is called only by `GuiProjector`** (toggle initial state). A javap sweep of every scanner/shapes class finds exactly 2 sound references (the getter definition + that GUI call): **no playback call exists**. `ScannerConfiguration.baseProjectorVolume` (default **0.4**, "The volume for the projector sound (0.0 is off)") is likewise unconsumed anywhere in the jar, and `sounds.json` registers only `mover_loop` | **surface PASS, consumer absent upstream** — `LevelRef::play_sound` exists at the pin (this port already uses it for break/place sounds), but there is no jar-defined event or consumer to play, so no sound is invented (defect below) |
+| Pure rule | toggle + config: on → `baseProjectorVolume` (0.4), off → 0.0 | **PASS** — `runtime::projector_sound_volume` + `PROJECTOR_SOUND_VOLUME` |
+
+### Upstream defect fixed by omission (recorded, 0.2.25)
+
+**The jar's projector sound toggle is dead: nothing reads it.** Evidence in
+the gate log (getter call sites, config consumers, `sounds.json`). The port
+carries the toggle's full *surface* — saved `"sound"` default-on state, the
+`PARAM_SOUND` apply shape (set, sync, no refresh) as `soundon|soundoff` —
+which is everything a player can observe upstream (the GUI switch). It does
+**not** invent a playback: the jar registers no projector sound event and
+calls no playback API, so any chosen event/volume trigger would be new
+mechanics, not the mod. What a user notices: `soundon/soundoff` answers and
+persists exactly as the jar's GUI toggle does; no projector sound plays,
+because none plays upstream either. Worth an upstream report: yes (dead
+field + dead config). Not filed (file only when asked).
+
+### Red → green
+
+- **Red (unit):** two runtime tests
+  (`the_projector_sound_volume_is_the_jars_config_default_gated_by_the_toggle`)
+  and one glue test (`the_projector_sound_toggle_defaults_on_and_round_trips`)
+  written first failed to compile forwarded: `cannot find value
+  PROJECTOR_SOUND_VOLUME` / `cannot find function projector_sound_volume` /
+  `no field sound on ProjState`, 12 errors, `TEST_EXIT:101`
+  (`red-sound-compile.log`).
+- **Green:** `cargo test --offline` → `143 passed; 0 failed` (was 141;
+  `sdk-test.log`), clippy 0 warnings, fmt clean (one local `rustfmt` apply
+  on the new arm after the forwarded check listed its diff, then forwarded
+  re-check clean).
+
+### In game (0.2.25, bundle `native-7ec3f5b-49c96223521e`)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the
+slice-19 formula leg, extended in place after the slice-25 auto-rotate leg
+(same loaded plain card, same projector):
+
+```
+projector soundoff: Projector sound off
+projector soundoff status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector soundon: Projector sound on
+projector soundon status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+```
+
+The parsed replies flip both ways and the byte-stable readout still counts
+`projecting 27 cells, offset 4, scale 146, angle 0` in both states — the
+jar's no-refresh apply arm. Neighbours green in the same PASS run: scan 27,
+ghost 45, grayscale pixels `{"purple_off": 61721, "purple_on_in_bbox": 1890,
+"grey_on_in_bbox": 71287, "bbox": [535, 0, 1223, 225]}`, auto-rotate angle
+19 → 47 on and 55 → 55 off, chargegate (owner charges mover/shield/chamber
+`0 -> 100000 FE` after the guest refusals), quarry `27 quarried, 2 voided`,
+void `27 quarried, 27 voided`, replace `replacing with minecraft:cobblestone`.
+Vision, each frame read-opened with the image reader on this run:
+`e2e-projector-formula.png` shows the flat purple COL_DEFAULT volume
+top-centre over `projecting 27 cells … angle 0`;
+`e2e-projector-grey.png` shows the same volume in neutral dark grey over
+`Projector grayscale on` and the same 27-cell readout;
+`e2e-projector-scan.png` shows the textured stone scan cube over the
+27-cell readout; `e2e-projector-ghost.png` shows the plain child's purple
+face adjoining the ghost child's textured stone face over `projecting 45
+cells … angle 0`. Vision and parsed counts agree in every frame. **No
+screenshot is claimed for sound** — the gate's leg shape is parsed
+replies + readout (the jar has no playback to hear, and headless runs have
+no audio device); stated explicitly. One discarded attempt is recorded:
+the first final run failed the grayscale pixel assertion (`9773 of 69604
+purple pixels remain`, bbox to y=719 — the player's sleeve; vision on the
+saved frames shows the volume correctly grey and the sleeve purple, the
+slice-26 flake). The rerun passed with the assertion unchanged
+(`61721 → 1890`); the flake log is
+`../_shared/evidence/rftoolsbuilder-scanlinerecheck/e2e-package-greyflake1.log`.
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=sound` | `FAIL: SELFTEST=sound: soundoff did not read on (Projector sound off) — the toggle is live` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-sound-selftest.log` |
+| unmodded control | `FAIL: cannot give rftoolsbuilder:builder: this game does not carry the package` + `EXIT:1` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (re-run on final bytes) | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chunkload.log` |
+
+**Coverage — this slice's families:**
+
+| family | status | proof |
+|---|---|---|
+| Recut at `7ec3f5b` (manifest pin, SDK gate, runtime) | **tested** | 797 API items `Made for 7ec3f5b`; 141 baseline tests unchanged green; package 185,303 B built ×2 identical, fits + verify |
+| Recut package + chunk-load legs on recut bytes | **tested** | full package PASS + chunkload PASS on bundle `native-7ec3f5b-601eecbd81d7` (logs above) |
+| Scanline flash effect (400 ms additive duplicate only) | **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 7ec3f5b)`** | gate log: trait 25 methods (+`model_frame` only), host `force_translucent: false`, pipeline route unchanged-and-rejected |
+| `sound` field default on, saved `"sound"` round-trip | **tested** | unit: `the_projector_sound_toggle_defaults_on_and_round_trips` (absent=true, key byte, client tag); in game: soundoff/soundon replies, status byte-identical |
+| Sound toggle submit (no opcode; `PARAM_SOUND`, no refresh) | **tested** | in game: parsed `Projector sound off`/`on` replies at `projecting 27 cells` in both states; `SELFTEST=sound` EXIT:1 |
+| Sound playback (jar: no consumer, no event, dead config) | **not ported (no consumer in jar 7.0.8)** | gate log: 2 sound references in scanner+shapes (getter + GUI init); `baseProjectorVolume` unconsumed; `sounds.json` = `mover_loop` only. Toggle + config rule pinned pure (`projector_sound_volume`), no event invented |
+| scan 27 / ghost 45 / grayscale / auto-rotate / chargegate / quarry / void / replace legs | **tested** (final bytes, same run) | parsed lines quoted above; four projector frames read by eye agreeing |
+| chunk-load leg | **tested** (final bytes, own run) | `e2e-chunkload.log` PASS + EXIT:0, both rigs' tickets |
+| renderBlockModels toggle | **not ported** (unchanged) | slice-18 gap, remainder; next-slice candidate below |
+| Per-block MapColor planes (under any toggle) | **blocked(MapColor id-to-RGB table)** | slice 22 verdict; next-pin recheck only (not re-gated here) |
+
+### Ladder (0.2.25)
+
+Queue state throughout: local slots saturated (5/5 running, 10–18 waiting
+at every check), so every compile step forwarded first (`BUILD_LOCAL`
+unset, bare `cargo horizon-mod` via PATH on the remote runner — test,
+clippy, fmt check, check, build ×2, file-check/fits all forwarded green;
+no scoped-local compile step was needed). Scoped-local used only for:
+the bundle-game builds and e2e legs (fresh forwarded failures of those
+exact steps logged in this slice: bundle exit 127/1 remote-missing-control,
+e2e exit 1 remote-missing-game), with the pin-built launcher override for
+the bundle builds (released 0.2.109 refuses the SDK `calls` kind — ruling
+(b)). Evidence: `../_shared/evidence/rftoolsbuilder-scanlinerecheck/`
+(gate-blend, gate-sound, recut-*, red-sound-compile, sdk-test, clippy,
+fmt, recipe-guard, check, build, build2, file-check-fits, verify-package,
+bundle/e2e forwarded attempts, greyflake log).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| recut check | `cargo horizon-mod check` (0.2.24 @ 7ec3f5b), forwarded | 797 items, `Made for 7ec3f5b.`, exit 0 | `recut-check.log` |
+| recut unit/clippy/fmt | `cargo test/clippy/rustfmt --check`, forwarded | 141 passed; 0 warnings; clean | `recut-test.log`, `recut-clippy.log`, `recut-fmt.log` |
+| red (unit) | `cargo test --offline`, sound tests first, forwarded | `cannot find function projector_sound_volume …`, 12 errors, `TEST_EXIT:101` | `red-sound-compile.log` |
+| unit tests | `cargo test --offline` | `143 passed; 0 failed` (was 141) | `sdk-test.log` |
+| lints / formatting | `cargo clippy --all-targets --offline -- -D warnings`; `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | exit 0, 0 warnings; clean, forwarded | `clippy.log`, `fmt.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files …` | `recipe-guard.log` |
+| SDK gate | `cargo horizon-mod check` | 797 API items, `Made for 7ec3f5b.`, exit 0, forwarded | `check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 186,355 B, sha256 `f31130c30ecde6a7d4d4f8391c5db644190b717037a60e4f129e0d59594ecf25` | `build.log`, `build2.log` |
+| registry check + fits | `cargo horizon-mod check rftoolsbuilder.hmod`; `… fits … --build 7ec3f5b…` | `rftoolsbuilder 0.2.25 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)`; `7ec3f5b  made for`, forwarded | `file-check-fits.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1 verified**, exit 0 | `verify-package.log` |
+| game builds | `bundle-game.sh` (scoped-local, override launcher; forwarded attempts logged) | recut: `native-7ec3f5b-601eecbd81d7`; final: `native-7ec3f5b-49c96223521e` | `recut-bundle-local.log`, `bundle-local.log` |
+| in-game | package + sound-selftest + chunkload legs (+ control) | `PASS` + `EXIT:0`; sound-selftest `EXIT:1`; chunkload `PASS` | `../rftoolsbuilder-e2e/*.log` |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict`, `check-e2e-logs.py … --strict` | exit 0, both (run after this section) | — |
+
+Changelog 0.2.25: recut at pin `7ec3f5b` (no API adaptation needed), and
+the projector's sound toggle is carried — a saved `sound` bool (the jar's
+`"sound"` key, default on, contains-guarded load) set by
+`/rftoolsbuilder projector <pos> soundon|soundoff` with no projection
+refresh, as the jar's `PARAM_SOUND` arm does; the jar defines no playback
+consumer for the field (recorded upstream defect), so no sound is played
+and none is invented. The scanline flash stays
+`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at
+7ec3f5b)` — rechecked at the new pin, still absent on the BE submit
+surface. Package: **186,355 B**, sha256
+`f31130c30ecde6a7d4d4f8391c5db644190b717037a60e4f129e0d59594ecf25`
+(recut-only 0.2.24 was 185,303 B `f79f4924…`; the pre-recut 0.2.24 at
+`11cd443` was 185,210 B `d7da1bbb…`).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+**Family:** the projector **renderBlockModels toggle** (the last slice-18
+toggle remainder after grayscale/auto-rotate/sound and the blocked
+scanline: *"scanline/grayscale/sound/auto-rotate/render-models toggle not
+ported"*). Gate first against the jar: cite `ProjectorTileEntity.renderBlockModels`
+(default false, saved `"render_models"`), the GUI `PARAM_RENDERMODELS`
+submit shape (`applySettings` sets the field **and** calls
+`refreshProjectionData()` — contrast sound/scanline), and exactly how
+`ProjectorRenderer`/`ShapeRenderer` consumes it (`renderBlockModels` path
+draws block models instead of planes — which this port already does for
+scan volumes; the toggle would switch formula planes to block models).
+Pin the pure rule in `runtime` before glue. Exact in-game assertion, if
+the gate shows the pin submit expresses it: with the slice-19 plain
+formula card loaded, parsed `projecting 27 cells` unchanged across
+render-models on/off, the formula frame changing from flat purple planes
+to the card's block models (both frames read-opened, vision agreeing with
+parsed counts), and `SELFTEST=rendermodels` inverting it to EXIT:1; scan
+(27) and ghost (45) replays unchanged in the same run. If the gate shows
+the submit cannot carry it at this pin, record `blocked(<symbol>)`
+precisely and keep 0.2.25 green (audit-only is acceptable, as in slices
+22/26). Why it fits the tier: the same pure-rule + saved-toggle + submit
+shape as slices 19, 20, 24, 25 and 27 — no new block, renderer or
+surface. Beside it the scanline blend
+(`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at
+7ec3f5b)`, this slice), the map-colour planes
+(`blocked(MapColor id-to-RGB table)` at `11cd443`, slice 22 — recheck
+only at a later pin, not re-dispatched here), the card screen
+(`GuiShapeCard`, still `blocked(no item-scoped screen hook at 11cd443)`)
+and spawn protection (still `blocked(no mayInteract handle at 11cd443)`)
+stay next-pin only. Publishing stays the orchestrator's (`Update
+rftoolsbuilder 0.2.25` appended to PR #1827); this slice made no
+registry/PR API call.
