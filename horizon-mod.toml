@@ -1,6 +1,6 @@
 id = "rftoolsbuilder"
 name = "RFTools Builder"
-version = "0.2.25"
+version = "0.2.33"
 description = """RFTools Builder for Horizon: the Builder block and its shape cards. A card carries a
 shape (box, sphere, cylinder, capped cylinder, prism, cone, top and bottom dome, torus, heart) or
 one of the quarry card types (normal, silk touch, fortune, and their clearing variants) or the void
@@ -12,7 +12,8 @@ the card clears), at the jar's eight cells a tick. A quarry card's void list rem
 collecting them, and the Builder's replacement block is settable. A quarry card registers its own
 ticket controller and force-loads the unloaded chunk it is quarrying, releasing the ticket when the
 pass ends. The Builder holds an FE buffer and pays the jar's base cost per acted cell (500 build,
-300 quarry, 250 void), suspending with 'not enough power' when it cannot pay. A filter can allow or
+300 quarry (900 silk, 600 fortune), 250 void) multiplied by the block's hardness factor ((int)((hardness + 1) x 2), a fluid
+block counting as 1.0), suspending with 'not enough power' when it cannot pay. A filter can allow or
 deny a block id or tag: a filtered-out cell costs the jar's builderRfPerSkipped 50 FE and is never
 built, and the same filter also applies to quarry cards: a denied block is left in place, its drops are not collected, and it costs the jar's 50 FE skip. /rftoolsbuilder status reads a Builder's card, replacement and progress back, /rftoolsbuilder
 energy reads its buffer and spend, /rftoolsbuilder charge fills it, /rftoolsbuilder filter authors
@@ -21,11 +22,14 @@ water or lava source in its shape into the Builder's own fluid tank (and the sam
 quarry cards), one whole 1000 mB bucket per cell, charging the jar's builderRfPerLiquid 300 FE; a
 liquid card places a bucket of fluid from the tank into each replaceable cell, and /rftoolsbuilder
 fluid reads the tank's exact millibuckets back. A mover controller spends the jar's 1000 FE per
-move to send the entities standing on a source mover to an available destination mover over
+move, scaled by its own infused level ((2 - factor) / 2: 750 at 128 of 256), to send the entities
+standing on a source mover to an available destination mover over
 floor(distance) interpolated ticks, transferring the vehicle card on arrival; /rftoolsbuilder
 move, movercard, moverstatus and movercharge drive it. A shield projector holds the jar's
 200,000 FE buffer, composes a shield volume and spends its 1000 FE (2000 for player-type damage)
-per spike to hurt the entities inside it for 5.0 damage through the game's own hurt path, refusing
+per spike to hurt the entities inside it for 5.0 damage through the game's own hurt path, both
+the cost and the damage scaled by the projector's own infused level (a saved int, 128 of the
+jar's 256 = 875 FE and 6.25 damage), refusing
 to act when it cannot pay the per-tick upkeep; /rftoolsbuilder shield, shieldmode, shieldcharge and
 shieldstatus drive it. A space chamber controller holds the jar's 1,000,000 FE buffer and copies a
 3x3x3 volume's blocks and their block entities' saved data to a destination for 500 FE a cell: Copy
@@ -35,8 +39,10 @@ a segment per cell over the hotbar while a Builder is targeted, and cyan in-worl
 per acted cell) are submitted as world geometry above it; both read the same saved pass progress the
 status readout prints. The Builder GUI opens with /rftoolsbuilder gui <pos>: the card and filter
 slots, the energy bar and the restart button that starts the pass over; the jar's other GUI mode
-widgets name BuilderData modes this package does not carry, and the card screen's text fields and
-shape preview are not carried. The jar's GUI node selection, rotation, fake-player placement and the
+widgets name BuilderData modes this package does not carry. The shape card opens its own screen
+when it is used: the shape and solidity buttons and the dimension and offset text fields edit it,
+and Apply writes it back onto the held card through the server (its shape preview is not carried).
+The jar's GUI node selection, rotation, fake-player placement and the
 Back/Collect modes are not carried. The scanner module blocks are carried: the Scanner walks the box
 its input card names and stamps a scan card into its output slot, the Composer writes the union,
 subtract or intersect of its nine tab cards (each with its operation, rotation, flip and the ghost

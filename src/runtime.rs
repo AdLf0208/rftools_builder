@@ -82,6 +82,12 @@ pub const ENERGY_MAX_INSERT: i32 = 20_000;
 pub const RF_PER_OPERATION: u32 = 500;
 /// `BuilderConfiguration.builderRfPerQuarry`: the base cost of a broken cell (300).
 pub const RF_PER_QUARRY: u32 = 300;
+/// `BuilderConfiguration.silkquarryShapeCardFactor`: the silk quarry card's multiplier on
+/// that base (`ldc2_w … double 3.0d`), applied by `ShapeCardType.getRfNeeded()`.
+pub const SILK_QUARRY_FACTOR: f64 = 3.0;
+/// `BuilderConfiguration.fortunequarryShapeCardFactor`: the fortune quarry card's multiplier
+/// (`double 2.0d`), applied the same way.
+pub const FORTUNE_QUARRY_FACTOR: f64 = 2.0;
 /// `BuilderConfiguration.builderRfPerSkipped`: the cost of a filtered-out cell (50). The port
 /// carries no filter module, so no cell is skipped for a filter and this cost never fires here.
 pub const RF_PER_SKIPPED: u32 = 50;
@@ -102,9 +108,35 @@ pub const FLUID_TANK_CAPACITY: u32 = 64_000;
 /// `BuilderConfiguration.quarryInfusionSpeedFactor` (20): blocks per tick gained per infusion
 /// point. The jar's *cost* uses `getInfusedFactor()` as `(3 - factor) / 3` instead.
 pub const INFUSION_SPEED_FACTOR: i32 = 20;
-/// The Builder's infusion factor. This package has no infuser, so it is the jar's un-infused
-/// value and the cost multiplier is exactly 1.
+/// `GeneralConfig.maxInfuse`'s default (256): the most infused levels a machine carries and
+/// the divisor of [`infusion_factor`]. A server config upstream; the package format has no
+/// config file yet (`notes.md`).
+pub const MAX_INFUSE: i32 = 256;
+/// The un-infused factor of the machines whose own infused level is not plumbed yet (the
+/// movers, the shield projector, the space chamber). The Builder reads its live level instead:
+/// [`infusion_factor`] of its saved `infusable` int.
 pub const INFUSION_FACTOR: f32 = 0.0;
+
+/// `IInfusable.getInfusedFactor()`: a machine's own infused level over the cap, 0..=1. The
+/// level is the block entity's, seeded from the item's `mcjtylib:infusable` component when it
+/// is placed (here `rftoolsbase:infused`, the sibling port's form of it).
+#[must_use]
+pub fn infusion_factor(infused: i32) -> f32 {
+    infused.clamp(0, MAX_INFUSE) as f32 / MAX_INFUSE as f32
+}
+
+/// The walk's cells this tick: `checkStateServerShaped`'s
+/// `for (i = 0; i < quarryBaseSpeed + factor × quarryInfusionSpeedFactor; i++)`. The bound is
+/// the jar's float, so a fractional value admits the next whole `i` (factor 1/256 walks 9).
+#[must_use]
+pub fn cells_per_tick(infused: i32) -> u32 {
+    let bound = BLOCKS_PER_TICK as f32 + infusion_factor(infused) * INFUSION_SPEED_FACTOR as f32;
+    let mut cells = 0;
+    while (cells as f32) < bound {
+        cells += 1;
+    }
+    cells
+}
 /// `commonQuarryBlock`'s own guard: a 3×3×3 box around the Builder is never quarried.
 pub const BUILDER_CELLS: i32 = 1;
 /// `BuilderTileEntity.DONT_REMOVE_ME`, a block tag upstream creates and ships no members
@@ -1039,6 +1071,29 @@ pub fn projector_sound_volume(sound_on: bool) -> f32 {
     }
 }
 
+/// How one projector cell is drawn: its block model, or a tinted plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectorCellDraw {
+    /// The cell's block model (a ghost/scan cell's own block, or the dummy
+    /// SUPPORT state a palette-0 cell decodes to).
+    Model,
+    /// A tinted plane cube (the jar's `renderPlaneImmediate` faces).
+    Plane,
+}
+
+/// The jar's `renderShapeInWorld` branch per cell: with `renderBlockModels`
+/// on every cell draws its block model; off, a cell carrying a block (a
+/// ghost cell here; scan cells are modelled in both modes, slice 18) draws
+/// its model and a plain palette-0 cell draws the tinted plane.
+#[must_use]
+pub fn projector_cell_draw(render_models: bool, cell_has_block: bool) -> ProjectorCellDraw {
+    if render_models || cell_has_block {
+        ProjectorCellDraw::Model
+    } else {
+        ProjectorCellDraw::Plane
+    }
+}
+
 /// One cell the projector draws for a held card, in projector-local block
 /// coordinates (the shape centred on the projector, as the jar's
 /// `getRenderPositions` enumerates `x - dim/2 .. dim/2`).
@@ -1350,6 +1405,26 @@ impl Quarry {
         } else {
             "Normal quarry"
         }
+    }
+
+    /// One cell's base FE cost for this card, before the hardness and infusion multipliers:
+    /// `ShapeCardType.getRfNeeded()`, `builderRfPerQuarry` times the silk
+    /// ([`SILK_QUARRY_FACTOR`]) or fortune ([`FORTUNE_QUARRY_FACTOR`]) factor. The void card
+    /// returns the port's slice-6 ruling ([`cell_cost`]'s `Void`, 250) instead of the jar's
+    /// `(int)(builderRfPerQuarry × 0.5)` = 150; the difference is recorded in `notes.md`.
+    #[must_use]
+    pub fn base_cost(self) -> u32 {
+        if self.voids {
+            return cell_cost(CellCharge::Void);
+        }
+        let factor = if self.silk {
+            SILK_QUARRY_FACTOR
+        } else if self.fortune {
+            FORTUNE_QUARRY_FACTOR
+        } else {
+            1.0
+        };
+        (f64::from(RF_PER_QUARRY) * factor) as u32
     }
 }
 
@@ -1883,6 +1958,155 @@ impl Card {
         let (cells, truncated) = self.cells_within([0, 0, 0], cap, work);
         (cells.len() as u64, truncated)
     }
+}
+
+/// One shape card screen's card fields, as its buttons and text boxes change them.
+///
+/// This is the pure half of the screen (`GuiShapeCard`): the glue owns the
+/// widgets and the host, and calls these rules when a button is pressed or a
+/// field typed. [`CardEdit::apply_to`] writes the fields onto a card keeping
+/// everything the screen does not edit (the card type, its void list, its turn
+/// and its saved children).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardEdit {
+    /// The shape shown.
+    pub shape: Shape,
+    /// Solid or hollow.
+    pub solid: bool,
+    /// The box size shown, clamped as the card stores it.
+    pub dimension: [i32; 3],
+    /// The offset shown, clamped as the card stores it.
+    pub offset: [i32; 3],
+}
+
+impl CardEdit {
+    /// The editable fields of `card`, clamped as the card's own readout is.
+    #[must_use]
+    pub fn of(card: Card) -> Self {
+        let card = card.clamped();
+        Self {
+            shape: card.shape,
+            solid: card.solid,
+            dimension: card.dimension,
+            offset: card.offset,
+        }
+    }
+
+    /// Moves to the next shape in the jar's enum order, wrapping to the first.
+    pub fn next_shape(&mut self) -> Shape {
+        let all = Shape::ALL;
+        let at = all
+            .iter()
+            .position(|shape| *shape == self.shape)
+            .unwrap_or(0);
+        self.shape = all[(at + 1) % all.len()];
+        self.shape
+    }
+
+    /// Flips solid to hollow and back.
+    pub fn toggle_solid(&mut self) -> bool {
+        self.solid = !self.solid;
+        self.solid
+    }
+
+    /// Writes these fields onto `card` (the card's clamps applied) and validates it.
+    /// The card is left untouched when the result is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`CardError::TooLarge`] when the clamped box holds more than [`MAX_CARD_CELLS`].
+    pub fn apply_to(self, card: &mut Card) -> Result<(), CardError> {
+        let mut next = *card;
+        next.shape = self.shape;
+        next.solid = self.solid;
+        next.dimension = self.dimension;
+        next.offset = self.offset;
+        let checked = next.validate()?;
+        *card = checked;
+        Ok(())
+    }
+
+    /// The one-line summary the screen shows: the shape, its solidity, its size
+    /// and its offset, as the card tooltip words them.
+    #[must_use]
+    pub fn summary(self) -> String {
+        format!(
+            "{} ({}) {}x{}x{} offset {} {} {}",
+            self.shape.description(),
+            if self.solid { "Solid" } else { "Hollow" },
+            self.dimension[0],
+            self.dimension[1],
+            self.dimension[2],
+            self.offset[0],
+            self.offset[1],
+            self.offset[2]
+        )
+    }
+
+    /// The canonical text the screen sends to the server and the server reads
+    /// back: the shape's description, the solid flag and both vectors.
+    #[must_use]
+    pub fn encode(self) -> String {
+        format!(
+            "{}|{}|{} {} {}|{} {} {}",
+            self.shape.description(),
+            u8::from(self.solid),
+            self.dimension[0],
+            self.dimension[1],
+            self.dimension[2],
+            self.offset[0],
+            self.offset[1],
+            self.offset[2]
+        )
+    }
+
+    /// Reads [`CardEdit::encode`]'s text back, clamping each vector as a field does.
+    /// `None` when the text is not one this screen wrote.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.split('|');
+        let shape = Shape::parse(parts.next()?)?;
+        let solid = match parts.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+        let dimension = parse_dimension(parts.next()?)?;
+        let offset = parse_offset(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            shape,
+            solid,
+            dimension,
+            offset,
+        })
+    }
+}
+
+/// Parses a dimension field (`"5 5 5"`): exactly three integers, each clamped
+/// into the jar's `0..=MAX_DIMENSION` as the card stores it.
+#[must_use]
+pub fn parse_dimension(text: &str) -> Option<[i32; 3]> {
+    parse_vector(text, 0, MAX_DIMENSION)
+}
+
+/// Parses an offset field (`"0 0 0"`): exactly three integers, each clamped
+/// into the jar's `-MAX_OFFSET..=MAX_OFFSET`.
+#[must_use]
+pub fn parse_offset(text: &str) -> Option<[i32; 3]> {
+    parse_vector(text, -MAX_OFFSET, MAX_OFFSET)
+}
+
+/// Exactly three whitespace-separated integers, each clamped into `low..=high`.
+fn parse_vector(text: &str, low: i32, high: i32) -> Option<[i32; 3]> {
+    let mut out = [0; 3];
+    let mut parts = text.split_whitespace();
+    for value in &mut out {
+        *value = parts.next()?.parse::<i32>().ok()?.clamp(low, high);
+    }
+    parts.next().is_none().then_some(out)
 }
 
 /// The number of cells a box of `dim` holds, saturating.
@@ -2442,6 +2666,59 @@ pub fn forced_line(at: [i32; 3], chunks: &[[i32; 2]]) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Fake-player placement: the game's own placement path (slice 33)
+// ---------------------------------------------------------------------------
+
+/// The fake actor's name: the pin refuses names outside 1–16 printable characters
+/// (`lan/conn.rs`), so it stays inside the vanilla cap.
+pub const FAKE_ACTOR_NAME: &str = "RFToolsBuilder";
+
+/// A stable uuid for the Builder's fake actor, from its block position: the pin finds or
+/// creates a fake by uuid, so one Builder reuses its actor while two Builders never share
+/// one. A different prefix from [`ticket_owner`]'s keeps the actor and the chunk ticket
+/// separate identities.
+#[must_use]
+pub fn fake_actor_uuid(pos: [i32; 3]) -> u128 {
+    let coord = |value: i32| (value as u32) as u128;
+    // `FP` in the high 32 bits, then the three signed coordinates in 32 bits each.
+    (0x4650_0001u128 << 96) | (coord(pos[0]) << 64) | (coord(pos[1]) << 32) | coord(pos[2])
+}
+
+/// What a player-turn placement of one cell answered (`PlayerWorldRefusal`'s cases
+/// folded to what the Builder does with them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerPlace {
+    /// The state was written; the block's own `setPlacedBy` ran with it.
+    Written,
+    /// The cell already held exactly that state; nothing was written.
+    Unchanged,
+    /// The game refused (no level, out of the world, unloaded, a stale handle).
+    Refused,
+}
+
+/// What the Builder does after one player-turn placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceResult {
+    /// The block is in place: charge the cell and move on.
+    Placed,
+    /// Nothing was written but the item was taken: put it back.
+    Lost,
+    /// The game would not place: write the default state directly, as before.
+    Fallback,
+}
+
+/// The outcome of one player-turn placement: a write is charged, an unchanged cell
+/// gives the item back, and a refusal falls back to the direct write.
+#[must_use]
+pub fn place_result(answer: PlayerPlace) -> PlaceResult {
+    match answer {
+        PlayerPlace::Written => PlaceResult::Placed,
+        PlayerPlace::Unchanged => PlaceResult::Lost,
+        PlayerPlace::Refused => PlaceResult::Fallback,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Energy: the Builder's FE buffer and the jar's per-cell cost (slice 6)
 // ---------------------------------------------------------------------------
 
@@ -2470,19 +2747,47 @@ pub fn cell_cost(charge: CellCharge) -> u32 {
     }
 }
 
-/// `BuilderTileEntity.getEnergyForBlock`'s infusion multiplier, `(3 - factor) / 3`. The jar
-/// reads `DefaultInfusable.getInfusedFactor()`; with no infuser this package always pays the
-/// full base cost. Factor 0 is 1 and a fully infused factor of 3 is free.
+/// `BuilderTileEntity.getEnergyForBlock`'s infusion multiplier, `(3 - factor) / 3`. Factor 0
+/// is 1 and a fully infused factor of 1 is two thirds. Read only; the jar's arithmetic order
+/// (multiply by `3 - factor`, then divide) is in [`adjusted_cost`].
 #[must_use]
 pub fn infusion_multiplier(factor: f32) -> f32 {
     (3.0 - factor) / 3.0
 }
 
-/// A cell's cost at a given infusion factor. The port keeps the jar's formula but substitutes
-/// [`INFUSION_FACTOR`] for its own un-infused builder, so the in-game cost is exact.
+/// A cell's cost at a given infusion factor, in the jar's own `f32` order:
+/// `rf = (int)(rf × (3.0 - infused) / 3.0)` multiplies first, then divides. Computing
+/// `cost × ((3 - factor) / 3)` instead rounds a factor-0.5 stone cell to 1249 where the jar
+/// pays 1250.
 #[must_use]
 pub fn adjusted_cost(cost: u32, factor: f32) -> u32 {
-    (f64::from(cost) * f64::from(infusion_multiplier(factor))) as u32
+    (cost as f32 * (3.0 - factor) / 3.0) as u32
+}
+
+/// The fluid blocks this pin's world expresses as blocks: the same two ids the fluid path's
+/// source read names. `handleSingleBlock` gives a fluid block hardness 1.0 whatever its
+/// state's destroy speed (`isFluidBlock`); the jar asks `instanceof LiquidBlock`, which would
+/// also catch a modded fluid, while this package's fluid model already knows only these two.
+#[must_use]
+pub fn is_fluid_block(block: &str) -> bool {
+    matches!(block, "minecraft:water" | "minecraft:lava")
+}
+
+/// `BuilderTileEntity.handleSingleBlock`'s per-block multiplier on a machine card's cost:
+/// `(int)((hardness + 1) × 2)`, the Java `f2i` truncation of the float product. Shape and
+/// liquid cards never reach it (the jar skips both), air is skipped before it, and an
+/// unbreakable cell is skipped too, so the hardness here is a real block's.
+#[must_use]
+pub fn hardness_factor(hardness: f32) -> u32 {
+    ((hardness + 1.0) * 2.0) as u32
+}
+
+/// One acted quarry cell's FE cost: the card's base cost times the block's hardness factor,
+/// then the infusion multiplier, in the jar's own order
+/// (`rf *= (int)((hardness + 1) × 2)`, then `rf = (int)(rf × (3 - infused) / 3)`).
+#[must_use]
+pub fn hardened_cost(base: u32, hardness: f32, infusion: f32) -> u32 {
+    adjusted_cost(base.saturating_mul(hardness_factor(hardness)), infusion)
 }
 
 /// What `/rftoolsbuilder energy <pos>` reports: the saved buffer and what this Builder has spent.
@@ -2497,6 +2802,9 @@ pub struct EnergyStatus {
     /// FE spent specifically on filtered-out cells (`builderRfPerSkipped`), so an in-game
     /// assertion can read `M × 50` for the skipped cells apart from the build/quarry spend.
     pub filter_skipped: u64,
+    /// The Builder's own infused level (the saved `infusable` int, 0..=256), printed as its
+    /// factor so an infused rig's readout proves the level reached the cost.
+    pub infused: i32,
 }
 
 /// The parsed energy readout: stored/capacity, lifetime spend, every per-cell cost and the
@@ -2514,7 +2822,7 @@ pub fn energy_line(status: &EnergyStatus) -> String {
         cell_cost(CellCharge::Quarry),
         cell_cost(CellCharge::Void),
         cell_cost(CellCharge::Skipped),
-        INFUSION_FACTOR as i32,
+        infusion_factor(status.infused),
         status.filter_skipped,
     )
 }
@@ -2883,12 +3191,20 @@ pub fn mover_line(s: &MoverStatus) -> String {
     )
 }
 
-/// The byte-stable controller readout.
+/// The byte-stable controller readout: the buffer, the FE a move costs at the
+/// controller's own saved infused level, and the factor it read.
 #[must_use]
-pub fn controller_line(at: [i32; 3], energy: u32) -> String {
+pub fn controller_line(at: [i32; 3], energy: u32, infused: i32) -> String {
+    let factor = infusion_factor(infused);
     format!(
-        "Controller at {} {} {}: {}/{} FE, {} FE/move",
-        at[0], at[1], at[2], energy, MOVER_CONTROLLER_MAX_RF, RF_PER_MOVE
+        "Controller at {} {} {}: {}/{} FE, {} FE/move, infusion {}",
+        at[0],
+        at[1],
+        at[2],
+        energy,
+        MOVER_CONTROLLER_MAX_RF,
+        power_per_move(factor),
+        factor
     )
 }
 
@@ -3017,13 +3333,17 @@ pub struct ShieldStatus {
     pub energy: u32,
     pub hits: u32,
     pub last_damage: f32,
+    /// The projector's own infused level (the saved `infusable` int, 0..=256),
+    /// printed as its factor so an infused rig's readout proves the level
+    /// reached the spike path.
+    pub infused: i32,
 }
 
 /// The byte-stable shield readout.
 #[must_use]
 pub fn shield_line(s: &ShieldStatus) -> String {
     format!(
-        "Shield Projector at {} {} {}: composed {} cells, {}, {}, {} hits x {:.1}, {}/{} FE",
+        "Shield Projector at {} {} {}: composed {} cells, {}, {}, {} hits x {:.1}, {}/{} FE, infusion {}",
         s.at[0],
         s.at[1],
         s.at[2],
@@ -3033,7 +3353,8 @@ pub fn shield_line(s: &ShieldStatus) -> String {
         s.hits,
         s.last_damage,
         s.energy,
-        SHIELD_MAX_RF
+        SHIELD_MAX_RF,
+        infusion_factor(s.infused)
     )
 }
 
@@ -4956,12 +5277,140 @@ mod tests {
             stored: 991_900,
             spent: 8_100,
             filter_skipped: 0,
+            infused: 0,
         };
         assert_eq!(
             energy_line(&status),
             "Builder at 22 102 -7: energy 991900/1000000 FE, spent 8100 FE, build 500 FE/cell, \
              quarry 300 FE/cell, void 250 FE/cell, skip 50 FE/cell, infusion 0, filter skipped 0 FE"
         );
+        // The readout prints the factor of the level, so an infused rig's line is provable.
+        let infused = EnergyStatus {
+            infused: 128,
+            ..status
+        };
+        let line = energy_line(&infused);
+        assert!(line.contains("infusion 0.5"), "{line}");
+    }
+
+    // --- Slice 37: the infusion factor (IInfusable.getInfusedFactor) ---
+
+    #[test]
+    fn the_infused_level_is_a_factor_of_the_jars_cap() {
+        // `GeneralConfig.maxInfuse` default 256; the factor is the level over it.
+        assert_eq!(MAX_INFUSE, 256);
+        assert_eq!(infusion_factor(0), 0.0);
+        assert_eq!(infusion_factor(128), 0.5);
+        assert_eq!(infusion_factor(256), 1.0);
+        // The component's range is 0..=maxInfuse: out-of-range reads clamp.
+        assert_eq!(infusion_factor(300), 1.0);
+        assert_eq!(infusion_factor(-5), 0.0);
+    }
+
+    #[test]
+    fn the_walk_grows_by_twenty_cells_per_infusion_point() {
+        // `checkStateServerShaped`: `for (i = 0; i < 8 + factor * 20; i++)`, a float bound, so
+        // a fractional value admits the next whole i.
+        assert_eq!(cells_per_tick(0), 8);
+        assert_eq!(cells_per_tick(1), 9); // 8.078125
+        assert_eq!(cells_per_tick(64), 13); // exactly 13
+        assert_eq!(cells_per_tick(128), 18);
+        assert_eq!(cells_per_tick(192), 23);
+        assert_eq!(cells_per_tick(255), 28); // 27.921875
+        assert_eq!(cells_per_tick(256), 28);
+    }
+
+    #[test]
+    fn an_infused_builder_cell_costs_the_jars_float_order() {
+        // Java: `rf = (int)(rf * (3.0f - infused) / 3.0f)`, multiply first. A factor-0.5
+        // stone quarry cell is 1500 * 2.5 / 3 = 1250 exactly, not 1500 * (2.5/3) = 1249.
+        assert_eq!(adjusted_cost(1500, 0.5), 1250);
+        assert_eq!(adjusted_cost(1500, 1.5), 750);
+        assert_eq!(hardened_cost(cell_cost(CellCharge::Quarry), 1.5, 0.5), 1250);
+        assert_eq!(
+            27 * hardened_cost(cell_cost(CellCharge::Quarry), 1.5, 0.5),
+            33_750
+        );
+        // The shape card pays the same multiplier on its 500 base: 500 * 2.5 / 3 = 416.
+        assert_eq!(adjusted_cost(cell_cost(CellCharge::Build), 0.5), 416);
+    }
+
+    // --- Slice 35: the per-block hardness multiplier (handleSingleBlock) ---
+
+    #[test]
+    fn the_jars_hardness_factor_is_read_not_guessed() {
+        // `BuilderTileEntity.handleSingleBlock`: rf *= (int)((hardness + 1) * 2).
+        assert_eq!(hardness_factor(1.5), 5); // stone
+        assert_eq!(hardness_factor(50.0), 102); // obsidian
+        assert_eq!(hardness_factor(0.5), 3); // dirt
+        assert_eq!(hardness_factor(0.6), 3); // gravel: (1.6 * 2) = 3.2, the f2i truncation
+        assert_eq!(hardness_factor(1.0), 4); // the jar's isFluidBlock hardness
+        assert_eq!(hardness_factor(0.0), 2); // the bare formula
+        assert_eq!(hardness_factor(2.25), 6); // (3.25 * 2) = 6.5 -> 6
+        // A fluid block is charged hardness 1.0, not its state's destroy speed (water is 100).
+        assert!(is_fluid_block("minecraft:water"));
+        assert!(is_fluid_block("minecraft:lava"));
+        assert!(!is_fluid_block("minecraft:stone"));
+        assert_eq!(hardness_factor(1.0), 4);
+        assert_ne!(hardness_factor(100.0), 4);
+    }
+
+    #[test]
+    fn twenty_seven_stone_cells_cost_forty_thousand_five_hundred_fe() {
+        let stone = hardened_cost(cell_cost(CellCharge::Quarry), 1.5, INFUSION_FACTOR);
+        assert_eq!(stone, 1500);
+        assert_eq!(27 * stone, 40_500);
+        // Obsidian: (50 + 1) * 2 = 102, so 300 * 102 = 30600 a cell.
+        let obsidian = hardened_cost(cell_cost(CellCharge::Quarry), 50.0, INFUSION_FACTOR);
+        assert_eq!(obsidian, 30_600);
+        assert_eq!(27 * obsidian, 826_200);
+        // Not the flat cost: the multiplier is what these numbers prove.
+        assert_ne!(stone, cell_cost(CellCharge::Quarry));
+        assert_ne!(obsidian, cell_cost(CellCharge::Quarry));
+    }
+
+    #[test]
+    fn a_void_card_cell_pays_the_hardness_multiplier_too() {
+        let cell = hardened_cost(cell_cost(CellCharge::Void), 1.5, INFUSION_FACTOR);
+        assert_eq!(cell, 1250);
+        assert_eq!(27 * cell, 33_750);
+    }
+
+    #[test]
+    fn the_hardness_multiplier_comes_before_the_infusion_multiplier() {
+        // The jar multiplies rf by the hardness factor first, then by (3 - infused) / 3.
+        assert_eq!(hardened_cost(300, 1.5, 0.0), 1500);
+        assert_eq!(hardened_cost(300, 1.5, 1.5), 750);
+        assert_eq!(hardened_cost(300, 1.5, 3.0), 0);
+    }
+
+    // --- Slice 36: the silk/fortune quarry cost factors (ShapeCardType.getRfNeeded) ---
+
+    #[test]
+    fn the_silk_and_fortune_cards_multiply_the_quarry_base() {
+        // `BuilderConfiguration`'s defaults: silk 3.0, fortune 2.0.
+        assert_eq!(SILK_QUARRY_FACTOR, 3.0);
+        assert_eq!(FORTUNE_QUARRY_FACTOR, 2.0);
+        let card = |suffix: &str| Quarry::parse(suffix).expect(suffix);
+        assert_eq!(card("quarry").base_cost(), 300);
+        assert_eq!(card("quarry_silk").base_cost(), 900);
+        assert_eq!(card("quarry_fortune").base_cost(), 600);
+        assert_eq!(card("quarry_clear").base_cost(), 300);
+        assert_eq!(card("quarry_clear_silk").base_cost(), 900);
+        assert_eq!(card("quarry_clear_fortune").base_cost(), 600);
+        // The void card keeps the port's slice-6 ruling (250), not the jar's 150.
+        assert_eq!(card("void").base_cost(), 250);
+    }
+
+    #[test]
+    fn twenty_seven_silk_stone_cells_cost_one_hundred_twenty_one_thousand_five_hundred_fe() {
+        let card = |suffix: &str| Quarry::parse(suffix).expect(suffix);
+        let stone = |quarry: Quarry| 27 * hardened_cost(quarry.base_cost(), 1.5, INFUSION_FACTOR);
+        assert_eq!(stone(card("quarry")), 40_500);
+        assert_eq!(stone(card("quarry_silk")), 121_500);
+        assert_eq!(stone(card("quarry_fortune")), 81_000);
+        // The factors are before the hardness multiplier: 900 * 5, not 900 + 300 * 5.
+        assert_ne!(stone(card("quarry_silk")), stone(card("quarry")) + 27 * 900);
     }
 
     // --- Slice 7: the filter module and filtered placement ---
@@ -5206,6 +5655,7 @@ mod tests {
     fn the_movers_power_per_move_is_the_jars_thousand_fe_at_infusion_zero() {
         assert_eq!(RF_PER_MOVE, 1000);
         assert_eq!(power_per_move(INFUSION_FACTOR), 1000);
+        assert_eq!(power_per_move(0.5), 750);
         assert_eq!(power_per_move(1.0), 500);
         assert_eq!(power_per_move(2.0), 0);
     }
@@ -5261,8 +5711,21 @@ mod tests {
             "Mover at 10 100 10: 2/4 ticks to 14 100 10, delivered 0, 100000/100000 FE"
         );
         assert_eq!(
-            controller_line([9, 100, 10], 100_000),
-            "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move"
+            controller_line([9, 100, 10], 100_000, 0),
+            "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move, infusion 0"
+        );
+    }
+
+    #[test]
+    fn the_mover_controllers_readout_names_its_infusion_factor() {
+        // 128 of the jar's 256 is factor 0.5: the same move costs 750, not 1000.
+        assert_eq!(
+            controller_line([9, 100, 10], 99_250, 128),
+            "Controller at 9 100 10: 99250/100000 FE, 750 FE/move, infusion 0.5"
+        );
+        assert_eq!(
+            controller_line([9, 100, 10], 100_000, 0),
+            "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move, infusion 0"
         );
     }
 
@@ -5328,12 +5791,30 @@ mod tests {
             energy: 200_000,
             hits: 3,
             last_damage: 5.0,
+            infused: 0,
         });
         assert_eq!(
             line,
             "Shield Projector at 10 100 10: composed 27 cells, generic, active, 3 hits x 5.0, \
-             200000/200000 FE"
+             200000/200000 FE, infusion 0"
         );
+    }
+
+    #[test]
+    fn the_shield_readout_names_its_infusion_factor() {
+        // The projector's own saved level over the jar's 256 cap, in the
+        // Builder's format: 128 is the half-infused factor the spike path reads.
+        let line = shield_line(&ShieldStatus {
+            at: [1, 2, 3],
+            mode: ShieldMode::Generic,
+            cells: 27,
+            active: true,
+            energy: 250,
+            hits: 2,
+            last_damage: 6.25,
+            infused: 128,
+        });
+        assert!(line.ends_with(", infusion 0.5"), "line: {line}");
     }
 
     #[test]
@@ -6199,6 +6680,181 @@ mod tests {
             projector_sound_volume(true),
             projector_sound_volume(false),
             "the toggle must select between the jar volume and silence"
+        );
+    }
+
+    #[test]
+    fn the_cell_draw_selector_follows_the_jars_render_block_models_branch() {
+        // The jar's renderShapeInWorld branch: renderBlockModels on draws the
+        // block model for every cell (a ghost/scan cell's own block, else the
+        // dummy SUPPORT state every palette-0 cell decodes to); off draws the
+        // tinted plane for palette-0 cells and the block model for cells that
+        // carry a block (this port's ghost cells).
+        assert_eq!(
+            projector_cell_draw(false, false),
+            ProjectorCellDraw::Plane,
+            "off, plain cell: tinted COL_DEFAULT plane"
+        );
+        assert_eq!(
+            projector_cell_draw(false, true),
+            ProjectorCellDraw::Model,
+            "off, ghost cell: its block model (slice 20)"
+        );
+        assert_eq!(
+            projector_cell_draw(true, false),
+            ProjectorCellDraw::Model,
+            "on, plain cell: the dummy SUPPORT block model"
+        );
+        assert_eq!(
+            projector_cell_draw(true, true),
+            ProjectorCellDraw::Model,
+            "on, ghost cell: its block model"
+        );
+    }
+
+    #[test]
+    fn the_card_screen_cycles_every_shape_in_order_and_wraps() {
+        let mut edit = CardEdit::of(Card::default());
+        assert_eq!(edit.shape, Shape::Box, "a fresh card starts on the box");
+        let mut seen = vec![edit.shape];
+        for _ in 1..Shape::ALL.len() {
+            seen.push(edit.next_shape());
+        }
+        assert_eq!(seen, Shape::ALL.to_vec(), "every shape, in order");
+        assert_eq!(edit.next_shape(), Shape::Box, "the cycle wraps");
+    }
+
+    #[test]
+    fn the_card_screen_toggles_between_solid_and_hollow() {
+        let mut edit = CardEdit::of(Card::default());
+        assert!(edit.solid, "the jar's default is solid");
+        assert!(!edit.toggle_solid());
+        assert!(!edit.solid);
+        assert!(edit.toggle_solid());
+        assert!(edit.solid);
+    }
+
+    #[test]
+    fn a_card_edit_round_trips_through_its_wire_text() {
+        let edit = CardEdit {
+            shape: Shape::Torus,
+            solid: false,
+            dimension: [7, 3, 11],
+            offset: [-4, 2, 9],
+        };
+        assert_eq!(CardEdit::decode(&edit.encode()), Some(edit));
+        assert_eq!(CardEdit::decode("not a card"), None);
+        let solid = CardEdit {
+            solid: true,
+            ..edit
+        };
+        assert_eq!(CardEdit::decode("Torus|1|7 3 11|-4 2 9"), Some(solid));
+        // The solid flag is exactly 0 or 1, and a vector is exactly three numbers.
+        assert_eq!(CardEdit::decode("Torus|2|7 3 11|-4 2 9"), None);
+        assert_eq!(CardEdit::decode("Torus|0|7 3|-4 2 9"), None);
+    }
+
+    #[test]
+    fn a_card_edit_keeps_the_type_void_list_and_turn() {
+        let mut card = Card {
+            kind: CardKind::Quarry(Quarry::ALL[1]),
+            tag_matching: true,
+            ..Card::default()
+        };
+        card.modifier = Modifier {
+            rotation: Rotation::Y,
+            flip_y: true,
+        };
+        let kind = card.kind;
+        let modifier = card.modifier;
+        let edit = CardEdit {
+            shape: Shape::Sphere,
+            solid: false,
+            dimension: [3, 3, 3],
+            offset: [1, 2, 3],
+        };
+        edit.apply_to(&mut card)
+            .expect("a 3x3x3 sphere is a valid card");
+        assert_eq!(card.shape, Shape::Sphere);
+        assert!(!card.solid);
+        assert_eq!(card.dimension, [3, 3, 3]);
+        assert_eq!(card.offset, [1, 2, 3]);
+        assert_eq!(card.kind, kind);
+        assert!(card.tag_matching);
+        assert_eq!(card.modifier, modifier);
+    }
+
+    #[test]
+    fn a_card_edit_refuses_a_box_over_the_cards_limit() {
+        let mut card = Card::default();
+        let edit = CardEdit {
+            shape: Shape::Box,
+            solid: true,
+            dimension: [512, 512, 512],
+            offset: [0, 0, 0],
+        };
+        assert_eq!(
+            edit.apply_to(&mut card),
+            Err(CardError::TooLarge {
+                cells: 134_217_728,
+                limit: MAX_CARD_CELLS,
+            })
+        );
+        assert_eq!(card, Card::default(), "a refused edit writes nothing");
+    }
+
+    #[test]
+    fn the_card_screen_parses_and_clamps_its_fields() {
+        assert_eq!(parse_dimension(" 5 7 9 "), Some([5, 7, 9]));
+        assert_eq!(parse_dimension("999 0 -3"), Some([MAX_DIMENSION, 0, 0]));
+        assert_eq!(parse_dimension("5 5"), None, "two numbers");
+        assert_eq!(parse_dimension("5 5 5 5"), None, "four numbers");
+        assert_eq!(parse_dimension("5 x 5"), None, "a word");
+        assert_eq!(parse_dimension(""), None);
+        assert_eq!(parse_offset("-999 0 0"), Some([-MAX_OFFSET, 0, 0]));
+        assert_eq!(parse_offset("999 0 0"), Some([MAX_OFFSET, 0, 0]));
+        assert_eq!(parse_offset("1 2"), None, "two numbers");
+        assert_eq!(parse_offset(""), None);
+    }
+
+    #[test]
+    fn the_card_screen_summary_names_shape_solidity_size_and_offset() {
+        let edit = CardEdit {
+            shape: Shape::Sphere,
+            solid: false,
+            dimension: [3, 5, 7],
+            offset: [1, -2, 3],
+        };
+        assert_eq!(edit.summary(), "Sphere (Hollow) 3x5x7 offset 1 -2 3");
+    }
+
+    // --- fake-player placement (slice 33) --------------------------------
+
+    #[test]
+    fn the_fake_actors_uuid_is_stable_and_differs_from_the_ticket_owner() {
+        assert_eq!(fake_actor_uuid([1, 2, 3]), fake_actor_uuid([1, 2, 3]));
+        assert_ne!(fake_actor_uuid([1, 2, 3]), fake_actor_uuid([1, 2, 4]));
+        assert_ne!(
+            fake_actor_uuid([1, 2, 3]),
+            ticket_owner([1, 2, 3]),
+            "the actor and the chunk ticket are different owners"
+        );
+        assert!((1..=16).contains(&FAKE_ACTOR_NAME.len()));
+        assert!(FAKE_ACTOR_NAME.chars().all(|c| c.is_ascii_graphic()));
+    }
+
+    #[test]
+    fn a_player_turn_write_is_charged_and_a_refusal_falls_back() {
+        assert_eq!(place_result(PlayerPlace::Written), PlaceResult::Placed);
+        assert_eq!(place_result(PlayerPlace::Refused), PlaceResult::Fallback);
+    }
+
+    #[test]
+    fn an_unchanged_cell_gives_the_item_back() {
+        assert_eq!(
+            place_result(PlayerPlace::Unchanged),
+            PlaceResult::Lost,
+            "the cell already held the state: the extracted item goes back"
         );
     }
 }

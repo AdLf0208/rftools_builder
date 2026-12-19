@@ -7,7 +7,11 @@ projector's grayscale toggle on they draw at the luminance
 0.21R + 0.72G + 0.07B = 0.356 on every channel. This counter takes the
 bounding box of the purple pixels in the OFF frame and, inside that box in
 the ON frame, counts how many purple pixels survive and how many neutral
-grey pixels replaced them. Stdlib only (reuses hilight_pixels.read_png).
+grey pixels replaced them. It also counts how many pixels in the box
+changed at all between the frames (any channel by more than 24), which is
+the redraw measure for the render-models leg (purple planes replaced by
+translucent support-block models over the same silhouette). Stdlib only
+(reuses hilight_pixels.read_png).
 """
 from __future__ import annotations
 
@@ -59,8 +63,30 @@ def count_in_box(width, pix, channels, box):
     return purple_n, grey_n
 
 
+def count_changed(width, pix, channels, pix2, ch2, box):
+    x0, y0, x1, y1 = box
+    changed = 0
+    for y in range(y0, y1 + 1):
+        row = y * width * channels
+        row2 = y * width * ch2
+        for x in range(x0, x1 + 1):
+            i = row + x * channels
+            j = row2 + x * ch2
+            if channels == 4 and pix[i + 3] < 64:
+                continue
+            if ch2 == 4 and pix2[j + 3] < 64:
+                continue
+            if (
+                abs(pix[i] - pix2[j]) > 24
+                or abs(pix[i + 1] - pix2[j + 1]) > 24
+                or abs(pix[i + 2] - pix2[j + 2]) > 24
+            ):
+                changed += 1
+    return changed
+
+
 def compare(off_path: str, on_path: str) -> dict:
-    width, height, _pix, _ch, purple_off_px = scan(off_path)
+    width, height, pix, ch, purple_off_px = scan(off_path)
     if not purple_off_px:
         return {
             "width": width,
@@ -68,6 +94,7 @@ def compare(off_path: str, on_path: str) -> dict:
             "purple_off": 0,
             "purple_on_in_bbox": 0,
             "grey_on_in_bbox": 0,
+            "changed_in_bbox": 0,
             "bbox": [],
         }
     box = [
@@ -84,6 +111,7 @@ def compare(off_path: str, on_path: str) -> dict:
         "purple_off": len(purple_off_px),
         "purple_on_in_bbox": purple_on,
         "grey_on_in_bbox": grey_on,
+        "changed_in_bbox": count_changed(width, pix, ch, pix2, ch2, box),
         "bbox": box,
     }
 

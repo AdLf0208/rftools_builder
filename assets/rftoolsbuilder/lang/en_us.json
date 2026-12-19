@@ -9,6 +9,7 @@
   "block.rftoolsbuilder.shield_projector": "Shield Projector",
   "block.rftoolsbuilder.shield_template_block": "Shield Template Block",
   "block.rftoolsbuilder.space_chamber_controller": "Space Chamber Controller",
+  "block.rftoolsbuilder.support_block": "Support Block",
   "item.rftoolsbuilder.composer": "Composer",
   "item.rftoolsbuilder.mover": "Mover",
   "item.rftoolsbuilder.projector": "Projector",
@@ -19,5 +20,6 @@
   "item.rftoolsbuilder.shield_projector": "Shield Projector",
   "item.rftoolsbuilder.shield_template_block": "Shield Template Block",
   "item.rftoolsbuilder.space_chamber_controller": "Space Chamber Controller",
+  "item.rftoolsbuilder.support_block": "Support Block",
   "itemGroup.rftoolsbuilder": "RFTools Builder"
 }

@@ -51,9 +51,14 @@ A Horizon native mod (mod API 0.2) that ports **RFTools Builder 1.21-7.0.8**
 - **Energy**: the Builder declares an FE buffer (`builderMaxRF` 1,000,000, taking
   up to `builderRFPerTick` 20,000 a call) whose amount lives in its saved compound
   under `energy`, as upstream's `GenericEnergyStorage` does. A shaped cell costs
-  `builderRfPerOperation` 500 FE, a quarry cell `builderRfPerQuarry` 300 FE, and a
-  void card `builderRfPerOperation × voidShapeCardFactor` 250 FE; with no infuser
-  the infusion multiplier is 1. A buffer that cannot pay suspends at that cell
+  `builderRfPerOperation` 500 FE, a quarry cell `builderRfPerQuarry` 300 FE (900 on a
+  silk card and 600 on a fortune card: `silkquarryShapeCardFactor` 3.0 /
+  `fortunequarryShapeCardFactor` 2.0), and a
+  void card `builderRfPerOperation × voidShapeCardFactor` 250 FE. The Builder's own
+  infused level (`infusable`, 0–256, seeded when it is placed from an item carrying
+  the sibling port's `rftoolsbase:infused` component) multiplies each cell by
+  `(3 - factor) / 3` and the walk by `8 + factor × 20` cells a tick
+  (`DefaultInfusable`, `checkStateServerShaped`). A buffer that cannot pay suspends at that cell
   (`not enough power`) without placing, breaking or collecting anything.
   `/rftoolsbuilder energy <pos>` reads the buffer, lifetime spend and per-cell
   costs back; `/rftoolsbuilder charge <pos> <amount>` fills it through the block's
@@ -80,17 +85,36 @@ A Horizon native mod (mod API 0.2) that ports **RFTools Builder 1.21-7.0.8**
   size, offset, cell count, the replacement block, the void list, progress, and
   the first cell it refused and why; `/rftoolsbuilder energy <pos>` also reports
   the FE spent on filtered-out cells.
+- **The shields**: a shield projector composes a volume and spikes the entities
+  inside it for 5.0 damage through the game's own hurt path, paying 1,000 FE a
+  generic spike (2,000 player-type) from its 200,000 FE buffer. Its own infused
+  level (`infusable`, 0–256) scales the spike cost by `(4 - factor) / 4` and the
+  damage by `1 + factor / 2`, and `/rftoolsbuilder shieldstatus` prints the
+  factor it read (128 of 256 reads `infusion 0.5`: 875 FE and 6.25 damage a spike).
+- **The movers**: a mover controller spends its FE to send the entities standing
+  on a source mover to an available destination mover over `floor(distance)`
+  interpolated ticks, transferring the vehicle card on arrival
+  (`/rftoolsbuilder move`, `movercard`, `moverstatus`, `movercharge`). The
+  controller's own infused level (`infusable`, 0–256) scales the FE a move by
+  `(2 - factor) / 2`, and `/moverstatus` prints the fee and the factor it read
+  (128 of 256 reads `infusion 0.5`: 750 FE a move instead of 1,000).
 - The card goes into the Builder's card slot on a right click; an empty hand
   reads the Builder out; a sneaking empty hand takes the card back.
 
 ## What it does not do
 
-The movers and their controls, the shields, the space chamber, the composer, the
-projector, the scanner and the GUI screens are **not** carried. The filter's multi-entry GUI is replaced by the single-entry
-`/rftoolsbuilder filter` command. The per-block hardness multiplier, card-type cost
-factors beyond the void card, and the infuser itself are also out of scope: the
-port charges the jar's base per-cell cost. The `GAPS` list in `notes.md` names
-each with the upstream file that implements it.
+The jar's renderers and most of its GUI screens are not carried: the movers'
+control pages and vehicle builder, the shield's baked renderer, template GUI and
+fake-player looting sword, and the list-style screens for the mover, shield and
+scanner (the commands stand in for them). The filter's multi-entry GUI is replaced by the single-entry
+`/rftoolsbuilder filter` command. The per-block hardness and infusion multipliers are
+carried; the infuser itself is not: the sibling `rftoolsbase` package owns
+`rftoolsbase:machine_infuser` and its `is_infusable` test accepts only its own item, so
+a Builder's, shield projector's or mover controller's level reaches it through its
+item component or a command only (`blocked(is_infusable)`
+in `notes.md`). The jar's card-type cost factor for the void card is also not carried
+(the port keeps its own 250 FE base). The `GAPS` list in `notes.md` names each with the
+upstream file that implements it.
 
 ## Building
 

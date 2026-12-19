@@ -61,6 +61,34 @@
 #       Builder replays the scan card for exactly 27 x 500 FE, and the composer
 #       block writes the two-tab 45-cell union onto its output card for a charged
 #       Builder to build for exactly 45 x 500 FE; idle refusals are parsed.
+#   20. the fake-player placement (gap 11): a Builder with a bed in the chest above
+#       it places BOTH cells of the bed - the foot where the card aimed and the head
+#       on an adjacent cell with `part=head`, which only the game's own `setPlacedBy`
+#       writes - and the chest loses exactly one bed. SELFTEST=placedby expects the
+#       head cell to be air and fails.
+#   21. the per-block hardness multiplier: a 27-cell quarry over stone spends
+#       27 x 300 x (int)((1.5+1)x2) = 40500 FE (not the flat 8100), the same volume
+#       of obsidian spends 27 x 300 x 102 = 826200 FE, and the void card pays the
+#       multiplier on its own base (27 x 250 x 5 = 33750 FE). SELFTEST=hardness
+#       expects the flat 8100 for the stone pass and fails.
+#   22. the Builder's own infused level (`DefaultInfusable`): a Builder whose saved
+#       `infusable` int is 128 (factor 0.5) reads `infusion 0.5` and spends
+#       27 x 1500 x (3-0.5)/3 = 33750 FE on the same 27 stone cells the un-infused
+#       rig pays 40500 for. SELFTEST=infusion expects the un-infused 40500 and
+#       fails. The walk speed is a same-game differential: a fully infused
+#       125-cell quarry finishes within the card install's six-tick wait (28 cells
+#       a tick), the un-infused one (8) has not.
+#   23. the shield projector's own infused level: the same saved `infusable` int
+#       (128) makes one spike cost 875 FE and deal 6.25 damage where the plain rig
+#       pays 1000 and deals 5.0, and the status line reads `infusion 0.5`. The
+#       buffer bounds each rig to one spike per charge, so two charges leave the
+#       infused 125 FE (1875 inserted, 1750 spent) and the plain 0 (2000).
+#       SELFTEST=shieldinfusion
+#       expects the plain figures from the infused rig and fails.
+#   24. the mover controller's own infused level: the same saved `infusable`
+#       int (128) on the controller makes a 4-tick move cost 750 FE where the
+#       plain controller pays 1000, and /moverstatus reads `750 FE/move,
+#       infusion 0.5`. SELFTEST=moverinfusion expects the plain 1000 and fails.
 #
 # COUNTERFACTUAL=1 puts a vanilla furnace where the Builder goes: the card's
 # `/rftoolsbuilder shape` still writes, but `status` says `not a builder` and
@@ -72,8 +100,16 @@
 # SELFTEST=quarry flips the quarry's replacement assertion (it expects cobblestone
 # where the pass writes dirt), so that run MUST end in `FAIL:` too. SELFTEST=void
 # flips the void card's "chest unchanged" assertion to "one cobblestone collected",
-# so that run MUST end in `FAIL:` too. SELFTEST=energy expects 8101 rather than 8100
-# FE spent by a 27-cell quarry, so that run MUST end in `FAIL:` too. SELFTEST=filter
+# so that run MUST end in `FAIL:` too. SELFTEST=energy expects 40501 rather than 40500
+# FE spent by a 27-cell stone quarry, so that run MUST end in `FAIL:` too.
+# SELFTEST=hardness expects the flat 8100 (the pre-slice cost) for that pass, so that
+# run MUST end in `FAIL:` too. SELFTEST=silk expects the plain 40500 for the silk
+# card's 27-cell pass (the factors are 3.0 silk / 2.0 fortune), so that run MUST end
+# in `FAIL:` too. SELFTEST=infusion expects the un-infused 40500 for the infused
+# Builder's 27-cell pass, so that run MUST end in `FAIL:` too. SELFTEST=shieldinfusion
+# expects the plain 0 FE left / 5.0 damage from the half-infused shield rig, so that
+# run MUST end in `FAIL:` too. SELFTEST=moverinfusion expects the plain 1000 FE per
+# move from the infused mover controller, so that run MUST end in `FAIL:` too. SELFTEST=filter
 # expects 17 skipped cells where the filter skips 18, so that run MUST end in `FAIL:`.
 # SELFTEST=filterquarry expects 17 skipped quarry cells where the pass skips 18, so that
 # run MUST end in `FAIL:` too. SELFTEST=pump expects 27001 mB where the rig holds 27000,
@@ -101,20 +137,31 @@
 # SELFTEST=autorotate expects the parsed angle NOT to advance with auto-rotate
 # on, so that run MUST end in `FAIL:` too. SELFTEST=sound expects the
 # soundoff reply to still read on, so that run MUST end in `FAIL:` too.
+# SELFTEST=rendermodels expects the purple planes to survive rendermodelson,
+# so that run MUST end in `FAIL:` too. SELFTEST=cardscreen expects the shape
+# card's own screen to leave the card on the default box, so a working shape
+# button makes that run MUST end in `FAIL:` too. SELFTEST=placedby expects the
+# bed's head cell to be air (the pre-slice one-cell write), so the fake-player
+# placement having written it makes that run MUST end in `FAIL:` too.
 #
 # The mod is one flat `.hmod` the launcher compiles into the game, so GAME must
 # name a game the launcher built with it. The Builder's recipe needs
-# `rftoolsbase:machine_frame`, so the game carries the `rftoolsbase` package
-# beside this one (upstream declares it a required dependency):
+# `rftoolsbase:machine_frame`, so a game carrying the `rftoolsbase` package
+# beside this one (upstream declares it a required dependency) crafts every
+# carried recipe:
 #   horizon-launcher native-build <folder holding both ports> --instance <i> --trust-native-code
-# then `GAME=<that horizon-client> tools/e2e.sh`. Without rftoolsbase the frame
-# cannot be given and `tools/craft_check.py` says which ingredient is missing
-# rather than passing a half-check.
+# then `GAME=<that horizon-client> tools/e2e.sh`. On a single-package game (the
+# hosted pipeline builds only this package) the frame cannot be given and
+# `tools/craft_check.py` prints that it skipped the frame recipes instead of
+# passing a half-check; every other phase is the same.
 set -euo pipefail
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/rftoolsbuilder
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 EVIDENCE=$CLONE/ports/_shared/evidence/rftoolsbuilder-e2e
+# The hosted runner checks out only the package, so the evidence tree does not
+# exist there yet; every screenshot and log below is written into it.
+mkdir -p "$EVIDENCE"
 SHARED=$CLONE/ports/_shared/bin/horizon-7ec3f5b
 # A launcher-built `horizon-ctl` from the same build as GAME is the safe choice;
 # the shared one speaks the same control protocol at this pin.
@@ -148,6 +195,14 @@ cd "$SCRATCH"
 
 ctl() { "$CTL" --socket "$SOCK" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# The inverted-assertion failure the hosted SELFTEST leg greps for: the generic
+# inversion says "(selftest, must fail)", a family inversion "(selftest: must fail)".
+# A plain run keeps the plain message.
+fail_selftest() {
+    [ "$SELFTEST" = 0 ] && fail "$*"
+    if [ "$SELFTEST" = 1 ]; then fail "$* (selftest, must fail)"; fi
+    fail "$* (selftest: must fail)"
+}
 say() { echo "== $* =="; }
 block_name() { ctl block "$1" "$2" "$3" | jq -r '.block // "unknown"' 2>/dev/null || echo unknown; }
 block_state() { ctl block "$1" "$2" "$3" | jq -r '.state // "unknown"' 2>/dev/null || echo unknown; }
@@ -480,7 +535,7 @@ expected=24
 # The finished readout prints the placed count, the nonzero skipped count and "scan complete", so
 # the world count and the chest are what pin the three cells.
 echo "$line" | grep -q "27 cells, 24 placed, 3 skipped, scan complete" || fail "unexpected progress: $line"
-[ "$built" -eq "$expected" ] || fail "built $built cells, expected $expected"
+[ "$built" -eq "$expected" ] || fail_selftest "built $built cells, expected $expected"
 [ "$((built + 3))" -eq 27 ] || fail "the box's 27 cells are not 24 stone + 3 that cannot take one"
 left=$(chest_stone)
 echo "stone left in the chest: $left"
@@ -655,13 +710,21 @@ quarry_rig() {
     # so the pad needs the western cell too or the player falls out of click reach.
     ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 2))" minecraft:stone >/dev/null
     ctl setblock "$((QX - 1))" $((QY - 2)) "$((QZ + 3))" minecraft:stone >/dev/null
-    # The Builder is set in place, as the loot phase does: the item-placement path is the first
-    # rig's proof, and this rig's own subject is the card type.
+    ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
+    ctl wait 8 >/dev/null
+    # The Builder is set in place, as the loot phase does: the item-placement path is the
+    # first rig's proof, and this rig's own subject is the card type.
     ctl command "setblock $QX $QY $QZ $BUILDER" >/dev/null 2>&1 || true
     ctl wait 6 >/dev/null
     [ "$(block_name "$QX" "$QY" "$QZ")" = "$BUILDER" ] || fail "the quarry Builder is not at $QX $QY $QZ"
-    ctl tp "$QX.5" "$QY" "$((QZ + 3)).5" >/dev/null
-    ctl wait 8 >/dev/null
+    if [ -n "${RIG_INFUSED_LEVEL:-}" ]; then
+        # The infused level is the block entity's own saved int (`DefaultInfusable.load`),
+        # set here by a command: the hosted e2e carries only this package, so the sibling's
+        # `rftoolsbase:infused` item component the infuser writes is not registered in it
+        # (notes.md records the infuser as blocked).
+        ctl command "data merge block $QX $QY $QZ {infusable:$RIG_INFUSED_LEVEL}" >/dev/null
+        ctl wait 6 >/dev/null
+    fi
     ctl setblock "$QX" $((QY + 1)) "$QZ" minecraft:chest >/dev/null
     # RIG_NO_CHARGE=1 builds the uncharged control: a fresh block entity starts at 0 FE.
     if [ "${RIG_NO_CHARGE:-0}" != 1 ]; then
@@ -969,7 +1032,8 @@ charge_before_line=$(energy "$QX" "$QY" "$QZ")
 echo "energy (owner, before the guest): $charge_before_line"
 [ -n "$(energy_of "$charge_before_line")" ] \
     || fail "the owner's /energy readout did not parse before the guest: $charge_before_line"
-LAN_PORT=$(ctl lan open 0 | jq -r '.port')
+LAN_PORT=$(ctl lan open 0 2>&1) || { echo "lan open failed: $LAN_PORT"; tail -n 80 "$GAMELOG" 2>/dev/null || true; fail "the host did not open its world to LAN"; }
+LAN_PORT=$(jq -r '.port' <<<"$LAN_PORT")
 [ "$LAN_PORT" != "null" ] && [ -n "$LAN_PORT" ] || fail "the host did not open its world to LAN"
 GSOCK=$SCRATCH/guest.sock
 gctl() { "$CTL" --socket "$GSOCK" "$@"; }
@@ -1209,8 +1273,9 @@ energy_rig() { # dx dz — a fresh Builder and a 27-stone volume at a distinct s
     fill_volume 0 0
 }
 
-# A 27-cell quarry pass charges 27 × builderRfPerQuarry = 27 × 300 = 8100 FE.
-# `quarry_rig` fills the fresh buffer to the jar's builderMaxRF; spent is still zero.
+# A 27-cell quarry pass over stone charges 27 × 300 × (int)((1.5+1)×2) = 27 × 300 × 5 = 40500 FE:
+# the jar's per-block hardness multiplier, not the flat 8100. `quarry_rig` fills the fresh buffer
+# to the jar's builderMaxRF; spent is still zero.
 energy_rig -10 -10
 line=$(energy "$QX" "$QY" "$QZ")
 echo "energy before: $line"
@@ -1225,19 +1290,21 @@ echo "$line" | grep -q "27 quarried, scan complete" \
 line=$(energy "$QX" "$QY" "$QZ")
 echo "energy after quarry: $line"
 spent=$(spent_of "$line")
-expected=8100
-# SELFTEST=energy is deliberately tested only here: every earlier phase is byte-identical to the
-# package leg, so the run reaches this exact assertion before it inverts (the other selftests flip
-# earlier phases and exit before the energy rig).
+expected=40500
+# SELFTEST=energy and SELFTEST=hardness are deliberately tested only here: every earlier phase is
+# byte-identical to the package leg, so the run reaches this exact assertion before it inverts (the
+# other selftests flip earlier phases and exit before the energy rig). `energy` expects one more
+# than the measured spend; `hardness` expects the flat pre-slice 8100.
 [ "$SELFTEST" = energy ] && expected=$((expected + 1))
-echo "quarry consumption: $spent FE (expected $expected = 27 x 300)"
+[ "$SELFTEST" = hardness ] && expected=8100
+echo "quarry consumption: $spent FE (expected $expected = 27 x 300 x 5)"
 [ "$spent" = "$expected" ] \
-    || fail "the quarry spent $spent FE; expected $expected"
-[ "$(energy_of "$line")" = $((1000000 - 8100)) ] \
-    || fail "the buffer did not fall by 8100 FE: $line"
+    || fail_selftest "the quarry spent $spent FE; expected $expected"
+[ "$(energy_of "$line")" = $((1000000 - 40500)) ] \
+    || fail "the buffer did not fall by 40500 FE: $line"
 
-# A void card over the same 27 cells charges builderRfPerOperation × 0.5 = 250 FE a cell,
-# i.e. 6750 FE — not the 8100 a quarry costs and not the jar's 150/0 readings.
+# A void card over the same 27 stone cells charges 27 × 250 × 5 = 33750 FE (the same hardness
+# multiplier on the port's slice-6 void base of builderRfPerOperation × 0.5 = 250).
 energy_rig -14 -14
 line=$(energy "$QX" "$QY" "$QZ")
 echo "void energy before: $line"
@@ -1250,8 +1317,157 @@ echo "$line" | grep -q "27 quarried, 27 voided, scan complete" \
     || fail "the charged void card did not finish 27 cells: $line"
 line=$(energy "$QX" "$QY" "$QZ")
 echo "energy after void: $line"
-[ "$(spent_of "$line")" = 6750 ] \
-    || fail "the void card spent $(spent_of "$line") FE; expected 6750 = 27 x 500 x 0.5"
+[ "$(spent_of "$line")" = 33750 ] \
+    || fail "the void card spent $(spent_of "$line") FE; expected 33750 = 27 x 250 x 5"
+
+# Obsidian (hardness 50) multiplies the quarry cost by (int)((50 + 1) × 2) = 102:
+# 27 × 300 × 102 = 826200 FE, not the flat 8100 and not stone's 40500.
+energy_rig -22 -22
+ctl command "fill $VX1 $VY1 $VZ1 $VX2 $VY2 $VZ2 minecraft:obsidian" >/dev/null
+ctl wait 6 >/dev/null
+line=$(energy "$QX" "$QY" "$QZ")
+echo "obsidian energy before: $line"
+[ "$(energy_of "$line")" = 1000000 ] || fail "the obsidian rig did not hold 1000000 FE: $line"
+install_quarry_card quarry off
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "obsidian quarry status: $line"
+echo "$line" | grep -q "27 quarried, scan complete" \
+    || fail "the charged quarry did not finish the obsidian cells: $line"
+line=$(energy "$QX" "$QY" "$QZ")
+echo "energy after obsidian: $line"
+[ "$(spent_of "$line")" = 826200 ] \
+    || fail "the obsidian quarry spent $(spent_of "$line") FE; expected 826200 = 27 x 300 x 102"
+[ "$(energy_of "$line")" = $((1000000 - 826200)) ] \
+    || fail "the buffer did not fall by 826200 FE: $line"
+
+# The silk/fortune shape-card factors (`ShapeCardType.getRfNeeded`): the silk card's base is
+# (int)(300 × 3.0) = 900 and the fortune card's (int)(300 × 2.0) = 600, then the same stone
+# hardness ×5: 27 × 900 × 5 = 121500 FE and 27 × 600 × 5 = 81000 FE.
+energy_rig -26 -26
+line=$(energy "$QX" "$QY" "$QZ")
+echo "silk energy before: $line"
+[ "$(energy_of "$line")" = 1000000 ] || fail "the silk rig did not hold 1000000 FE: $line"
+install_quarry_card quarry_silk off
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "silk quarry status: $line"
+echo "$line" | grep -q "27 quarried, scan complete" \
+    || fail "the silk quarry did not finish 27 cells: $line"
+line=$(energy "$QX" "$QY" "$QZ")
+echo "energy after silk: $line"
+expected=121500
+# SELFTEST=silk expects the plain card's 40500, so the run MUST fail at the measured 121500.
+[ "$SELFTEST" = silk ] && expected=40500
+[ "$(spent_of "$line")" = "$expected" ] \
+    || fail_selftest "the silk quarry spent $(spent_of "$line") FE; expected $expected"
+[ "$(energy_of "$line")" = $((1000000 - 121500)) ] \
+    || fail "the buffer did not fall by 121500 FE: $line"
+
+energy_rig -30 -30
+line=$(energy "$QX" "$QY" "$QZ")
+echo "fortune energy before: $line"
+[ "$(energy_of "$line")" = 1000000 ] || fail "the fortune rig did not hold 1000000 FE: $line"
+install_quarry_card quarry_fortune off
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "fortune quarry status: $line"
+echo "$line" | grep -q "27 quarried, scan complete" \
+    || fail "the fortune quarry did not finish 27 cells: $line"
+line=$(energy "$QX" "$QY" "$QZ")
+echo "energy after fortune: $line"
+[ "$(spent_of "$line")" = 81000 ] \
+    || fail "the fortune quarry spent $(spent_of "$line") FE; expected 81000 = 27 x 600 x 5"
+[ "$(energy_of "$line")" = $((1000000 - 81000)) ] \
+    || fail "the buffer did not fall by 81000 FE: $line"
+
+# The Builder's own infused level (`DefaultInfusable`): a Builder whose saved `infusable` int
+# is 128 is factor 0.5, so a stone quarry cell is 1500 x (3 - 0.5) / 3 = 1250 FE and 27 are
+# 33750, where the un-infused rig above paid 40500. The level is set by a command here; the
+# infuser that would set it through the item component cannot target this item (notes.md).
+RIG_INFUSED_LEVEL=128 energy_rig -34 -34
+line=$(energy "$QX" "$QY" "$QZ")
+echo "infusion energy before: $line"
+echo "$line" | grep -q 'infusion 0.5' \
+    || fail "the placed Builder did not read the item's infused level: $line"
+[ "$(energy_of "$line")" = 1000000 ] || fail "the infused rig did not hold 1000000 FE: $line"
+install_quarry_card quarry off
+ctl wait 120 >/dev/null
+line=$(status "$QX" "$QY" "$QZ")
+echo "infusion quarry status: $line"
+echo "$line" | grep -q "27 quarried, scan complete" \
+    || fail "the infused quarry did not finish 27 cells: $line"
+line=$(energy "$QX" "$QY" "$QZ")
+echo "energy after infusion: $line"
+expected=33750
+# SELFTEST=infusion expects the un-infused 40500, so the run MUST fail at the measured 33750.
+[ "$SELFTEST" = infusion ] && expected=40500
+[ "$(spent_of "$line")" = "$expected" ] \
+    || fail_selftest "the infused quarry spent $(spent_of "$line") FE; expected $expected"
+[ "$(energy_of "$line")" = $((1000000 - 33750)) ] \
+    || fail "the buffer did not fall by 33750 FE: $line"
+
+# The walk speed (`checkStateServerShaped`): 8 + factor x 20 cells a tick. A fully infused
+# 125-cell quarry walks 28 a tick and finishes inside the card install's six-tick wait; the
+# same rig un-infused (8 a tick, 16 ticks for 125) has not. Both run in this one game, so the
+# pair is a differential, not a timing guess.
+say "== INFUSION SPEED: the walk is 8 + factor x 20 cells a tick =="
+install_quarry_card_fast() { # size
+    local size=$1 line
+    ctl command "clear @a" >/dev/null
+    ctl wait 4 >/dev/null
+    ctl give "$CARD" 1 >/dev/null || fail "cannot give a quarry card"
+    ctl wait 6 >/dev/null
+    ctl select "$CARD" >/dev/null || fail "cannot select the quarry card"
+    ctl wait 6 >/dev/null
+    line=$(answer shape box "$size" "$size" "$size")
+    echo "$line" | grep -q "Box (Solid) ${size}x${size}x${size}" || fail "the quarry card was not written: $line"
+    line=$(answer offset 6 0 0)
+    echo "$line" | grep -q "Card offset set to 6 0 0" || fail "the quarry card's offset: $line"
+    line=$(answer type quarry)
+    echo "$line" | grep -q "Card type set to quarry" || fail "the card type was not written: $line"
+    ctl look-at block "$QX" "$QY" "$QZ" "$qface" >/dev/null 2>&1 || true
+    ctl wait 6 >/dev/null
+    use "$QX" "$QY" "$QZ" "$qface"
+}
+quick_status() { # X Y Z — a status read one tick after the command, no ten-tick helper wait
+    local i out=""
+    for i in 1 2 3; do
+        mod status "$1" "$2" "$3"
+        ctl wait 1 >/dev/null
+        out=$(ctl messages 20 | jq -r '.chat[]?' | grep -E "^Builder at $1 $2 $3:" | head -1 || true)
+        [ -n "$out" ] && { echo "$out"; return 0; }
+    done
+    echo "$out"
+}
+speed_rig() { # dx dz infused(0|1) — a fresh 125-cell stone quarry
+    local vy1=$VY1 vy2=$VY2
+    QX=$((o_QX + $1)); QZ=$((o_QZ + $2))
+    VX1=$((QX + 4)); VX2=$((QX + 8)); VY1=$((QY - 2)); VY2=$((QY + 2)); VZ1=$((QZ - 2)); VZ2=$((QZ + 2))
+    if [ "$3" = 1 ]; then
+        RIG_INFUSED_LEVEL=256 quarry_rig
+    else
+        quarry_rig
+    fi
+    fill_volume 0 0
+    # Every other rig keeps the three-layer VY the first box set; hand it back so the later
+    # phases (the CONTROL rig, the filter's 9-air-layer rig) read their own volume.
+    VY1=$vy1; VY2=$vy2
+}
+speed_rig -38 -38 1
+install_quarry_card_fast 5
+line=$(quick_status "$QX" "$QY" "$QZ")
+echo "speed infused status: $line"
+echo "$line" | grep -q "125 quarried, scan complete" \
+    || fail "the fully infused quarry did not finish 125 cells in the install wait: $line"
+speed_rig -38 -46 0
+install_quarry_card_fast 5
+line=$(quick_status "$QX" "$QY" "$QZ")
+echo "speed plain status: $line"
+if echo "$line" | grep -q "scan complete"; then
+    fail "the un-infused 125-cell pass finished in the same short read; the speed differential proves nothing: $line"
+fi
+echo "$line" | grep -qE "[0-9]+ quarried" || fail "the un-infused pass did not run: $line"
 
 # CONTROL: the same card geometry on an UNCHARGED Builder stalls at 0 quarried and says why.
 RIG_NO_CHARGE=1 energy_rig -18 -18
@@ -1350,7 +1566,7 @@ echo "HUD status: $hud_status"
 ctl look-at-block "$QX" "$QY" "$QZ" >/dev/null 2>&1 || true
 ctl wait 20 >/dev/null
 hud_shot_partial=$EVIDENCE/e2e-hud-partial.png
-ctl screenshot "$hud_shot_partial" >/dev/null 2>&1 || fail "cannot capture the HUD partial frame"
+hud_shot_reply=$(ctl screenshot "$hud_shot_partial" 2>&1) || fail "cannot capture the HUD partial frame: $hud_shot_reply"
 hud_partial_json=$(python3 "$PORT/tools/hud_pixels.py" "$hud_shot_partial")
 hud_partial=$(echo "$hud_partial_json" | jq -r '.magenta')
 echo "HUD partial: $hud_partial_json (status says $hud_placed of $hud_cells placed)"
@@ -1737,6 +1953,58 @@ echo "control cow at source: $control_source, at destination: $control_dest"
 [ "$control_source" -ge 1 ] || fail "the cardless control cow left its source"
 [ "$control_dest" -eq 0 ] || fail "the cardless control cow reached the destination"
 
+# --- the mover controller's own infused level -------------------------------
+# MoverControllerTileEntity carries its own DefaultInfusable, saved as the int
+# `infusable` (the same key the Builder and the shield projector write) and read
+# in getPowerPerMove as (int)(RF_PER_MOVE * (2 - factor) / 2). At 128 of 256
+# (factor 0.5) the same 4-tick move costs 750 FE, not the plain 1000, and the
+# /moverstatus controller line prints the fee and the factor it read.
+if [ "$SELFTEST" = 0 ] || [ "$SELFTEST" = moverinfusion ]; then
+say "MOVER INFUSION: the controller's own saved level scales its FE per move"
+IMZ=$((MZ + 8))
+IMX=$MX; IDX=$DX; ICX=$CX; ICZ=$((IMZ + 3))
+ctl command "fill $((IMX - 2)) 101 $((IMZ - 2)) $((IDX + 2)) 104 $((IMZ + 2)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((IMX - 2)) 100 $((IMZ - 2)) $((IDX + 2)) 100 $((IMZ + 2)) minecraft:stone" >/dev/null
+ctl wait 8 >/dev/null
+ctl setblock "$IMX" 101 "$IMZ" "$MOVER" >/dev/null
+ctl setblock "$IDX" 101 "$IMZ" "$MOVER" >/dev/null
+ctl setblock "$ICX" 101 "$ICZ" "$CONTROLLER" >/dev/null
+ctl wait 12 >/dev/null
+[ "$(block_name "$IMX" 101 "$IMZ")" = "$MOVER" ] || fail "the infusion source mover did not load"
+[ "$(block_name "$IDX" 101 "$IMZ")" = "$MOVER" ] || fail "the infusion destination mover did not load"
+[ "$(block_name "$ICX" 101 "$ICZ")" = "$CONTROLLER" ] || fail "the infusion controller did not load"
+echo "infusion controller charge: $(manswer movercharge "$ICX" 101 "$ICZ" 100000)"
+ctl command "data merge block $ICX 101 $ICZ {infusable:128}" >/dev/null
+ctl wait 4 >/dev/null
+echo "infusion source card: $(manswer movercard "$IMX" 101 "$IMZ" load)"
+ctl command "summon minecraft:cow $((IMX)).5 102 $((IMZ)).5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl wait 12 >/dev/null
+[ "$(cows_near "$IMX" "$IMZ" 2)" -ge 1 ] || fail "no cow was standing on the infusion source mover"
+ctrl_before=$(manswer moverstatus "$ICX" 101 "$ICZ")
+echo "infusion controller before: $ctrl_before"
+mov_fe() { sed -nE 's/.*: ([0-9]+)\/[0-9]+ FE.*/\1/p' <<<"$1"; }
+before_fe=$(mov_fe "$ctrl_before")
+[ -n "$before_fe" ] || fail "the controller readout has no FE: $ctrl_before"
+imove_reply=$(manswer move "$ICX" 101 "$ICZ" "$IMX" 101 "$IMZ" "$IDX" 101 "$IMZ")
+echo "infusion move: $imove_reply"
+echo "$imove_reply" | grep -q "4 ticks" || fail "the infusion move was not the 4-tick span: $imove_reply"
+ctl wait 80 >/dev/null
+ctrl_after=$(manswer moverstatus "$ICX" 101 "$ICZ")
+echo "infusion controller after: $ctrl_after"
+after_fe=$(mov_fe "$ctrl_after")
+[ -n "$after_fe" ] || fail "the controller readout has no FE after: $ctrl_after"
+spent=$((before_fe - after_fe))
+echo "infusion controller spent: $spent FE (before $before_fe, after $after_fe)"
+echo "$ctrl_after" | grep -q "infusion 0.5" || fail "the controller readout did not print the factor: $ctrl_after"
+if [ "$SELFTEST" = moverinfusion ]; then
+    [ "$spent" = 1000 ] || fail_selftest "the infused mover controller spent $spent FE; expected the plain 1000"
+else
+    [ "$spent" = 750 ] || fail "the infused mover controller spent $spent FE; expected 750"
+    [ "$(cows_near "$IDX" "$IMZ" 2)" -ge 1 ] || fail "the infusion cow did not arrive at the destination mover"
+    echo "$ctrl_after" | grep -q "750 FE/move" || fail "the controller readout did not print the infused fee: $ctrl_after"
+fi
+fi
+
 # --- the shields (slice 11) -------------------------------------------------
 # The jar damages entities inside a composed shield with `entity.hurt(source,
 # damage)` on their block's `entityInside`; this port applies the same hurt from
@@ -1752,6 +2020,12 @@ cow_health() { # x z radius -> the first cow's health there, 0 when none
         '[.entities[] | select(.type == "minecraft:cow")
           | select(((.pos[0]-$x)*(.pos[0]-$x)) + ((.pos[2]-$z)*(.pos[2]-$z)) <= $r*$r)
           | .health] | (if length == 0 then 0 else (.[0] | floor) end)' 2>/dev/null || echo 0
+}
+cow_health_exact() { # x z radius -> the first cow's exact (unfloored) health there, 0 when none
+    ctl entities 40 cow 2>/dev/null | jq -r --argjson x "$1" --argjson z "$2" --argjson r "$3" \
+        '[.entities[] | select(.type == "minecraft:cow")
+          | select(((.pos[0]-$x)*(.pos[0]-$x)) + ((.pos[2]-$z)*(.pos[2]-$z)) <= $r*$r)
+          | .health] | (if length == 0 then 0 else .[0] end)' 2>/dev/null || echo 0
 }
 
 say "SHIELD: a charged projector hurts a cow inside its composed volume, not one outside"
@@ -1819,6 +2093,86 @@ ctl wait 20 >/dev/null
 unpowered_health=$(cow_health "$UX" "$UZ" 1)
 echo "unpowered cow health: $unpowered_health"
 [ "$unpowered_health" = 10 ] || fail "an uncharged shield hurt the cow inside it: $unpowered_health"
+
+# --- the shield's own infused level -----------------------------------------
+# The jar's ShieldProjectorTileEntity has its own DefaultInfusable, saved as the
+# int `infusable` (the same key the Builder writes) and read in
+# applyDamageToEntity as (int)(rfPerSpike*costFactor*(4-infused)/4) FE and
+# 5.0*damageFactor*(1+infused/2) damage. The buffer makes the count
+# deterministic, not timing: one spike is charged at a time, and after it the
+# energy left cannot pay another. At level 128 (factor 0.5) a spike costs 875
+# and deals 6.25; the plain rig pays 1000 and deals 5.0.
+if [ "$SELFTEST" = 0 ] || [ "$SELFTEST" = shieldinfusion ]; then
+say "SHIELD INFUSION: the projector's own saved level scales its spike cost and damage"
+PXI=$(ctl state | jq -r '.player.position[0]' | cut -d. -f1)
+PZI=$(ctl state | jq -r '.player.position[2]' | cut -d. -f1)
+IY=121
+IX=$((PXI - 16)); IZ=$((PZI - 16)); CX=$((IX + 10))
+ctl command "fill $((IX - 3)) 120 $((IZ - 3)) $((CX + 3)) 123 $((IZ + 3)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((IX - 3)) 120 $((IZ - 3)) $((CX + 3)) 120 $((IZ + 3)) minecraft:stone" >/dev/null
+ctl wait 8 >/dev/null
+ctl setblock "$IX" "$IY" "$IZ" "$SH_PROJ" >/dev/null
+ctl setblock "$CX" "$IY" "$IZ" "$SH_PROJ" >/dev/null
+ctl wait 10 >/dev/null
+[ "$(block_name "$IX" "$IY" "$IZ")" = "$SH_PROJ" ] || fail "the infusion projector did not load"
+[ "$(block_name "$CX" "$IY" "$IZ")" = "$SH_PROJ" ] || fail "the plain projector did not load"
+ctl command "data merge block $IX $IY $IZ {infusable:128}" >/dev/null
+ctl wait 4 >/dev/null
+ctl command "summon minecraft:cow $((IX)).5 122 $((IZ)).5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl command "summon minecraft:cow $((CX)).5 122 $((IZ)).5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" >/dev/null
+ctl wait 8 >/dev/null
+[ "$(cow_health "$IX" "$IZ" 1)" = 10 ] || fail "the infusion cow was not at full health"
+[ "$(cow_health "$CX" "$IZ" 1)" = 10 ] || fail "the plain cow was not at full health"
+echo "infused compose: $(manswer shield "$IX" "$IY" "$IZ" compose "$IX" 122 "$IZ" 1)"
+echo "plain compose: $(manswer shield "$CX" "$IY" "$IZ" compose "$CX" 122 "$IZ" 1)"
+shield_fe() { sed -nE 's/.*, ([0-9]+)\/200000 FE.*/\1/p' <<<"$1"; }
+shield_hits() { sed -nE 's/.*, ([0-9]+) hits x .*/\1/p' <<<"$1"; }
+# One spike's worth on each rig: the infused one keeps 125 FE, the plain one 0.
+inf_charge1=$(manswer shieldcharge "$IX" "$IY" "$IZ" 1000)
+plain_charge1=$(manswer shieldcharge "$CX" "$IY" "$IZ" 1000)
+echo "infused charge: $inf_charge1"
+echo "plain charge: $plain_charge1"
+ctl wait 20 >/dev/null
+inf_status=$(manswer shieldstatus "$IX" "$IY" "$IZ")
+plain_status=$(manswer shieldstatus "$CX" "$IY" "$IZ")
+inf_h=$(cow_health_exact "$IX" "$IZ" 1)
+plain_h=$(cow_health_exact "$CX" "$IZ" 1)
+echo "infused status: $inf_status (cow $inf_h)"
+echo "plain status: $plain_status (cow $plain_h)"
+echo "$inf_status" | grep -q 'infusion 0.5$' || fail "the infused readout did not print the factor: $inf_status"
+echo "$plain_status" | grep -q 'infusion 0$' || fail "the plain readout did not print factor 0: $plain_status"
+# A second spike on each rig: shieldcharge tops the buffer up TO the amount, so
+# the infused rig takes 875 more (125 -> 1000) and the plain one 1000 (0 -> 1000).
+inf_charge2=$(manswer shieldcharge "$IX" "$IY" "$IZ" 1000)
+plain_charge2=$(manswer shieldcharge "$CX" "$IY" "$IZ" 1000)
+echo "infused charge 2: $inf_charge2"
+echo "plain charge 2: $plain_charge2"
+echo "$inf_charge2" | grep -q 'inserted 875' || fail "the second infused charge did not insert 875 FE: $inf_charge2"
+echo "$plain_charge2" | grep -q 'inserted 1000' || fail "the second plain charge did not insert 1000 FE: $plain_charge2"
+ctl wait 20 >/dev/null
+inf_status=$(manswer shieldstatus "$IX" "$IY" "$IZ")
+plain_status=$(manswer shieldstatus "$CX" "$IY" "$IZ")
+echo "infused status after two spikes: $inf_status"
+echo "plain status after two spikes: $plain_status"
+near() { awk -v a="$1" -v b="$2" 'BEGIN{d=a-b; if (d<0) d=-d; exit !(d<0.001)}'; }
+# What two spikes actually cost: inserted minus what is left.
+inf_spent=$((1000 + 875 - $(shield_fe "$inf_status")))
+plain_spent=$((1000 + 1000 - $(shield_fe "$plain_status")))
+echo "spent on two spikes: infused $inf_spent FE, plain $plain_spent FE"
+if [ "$SELFTEST" = shieldinfusion ]; then
+    # The inversion: the plain rig's figures are expected from the infused one.
+    [ "$inf_spent" = 2000 ] \
+        || fail_selftest "the infused shield spent $inf_spent FE; expected the plain 2000"
+    near "$inf_h" 5.0 || fail_selftest "the infused spike dealt 6.25 (cow $inf_h); expected the plain 5.0"
+else
+    [ "$(shield_hits "$inf_status")" = 2 ] || fail "the infused shield did not land two spikes: $inf_status"
+    [ "$inf_spent" = 1750 ] || fail "two infused spikes spent $inf_spent FE; expected 1750"
+    [ "$(shield_hits "$plain_status")" = 2 ] || fail "the plain shield did not land two spikes: $plain_status"
+    [ "$plain_spent" = 2000 ] || fail "two plain spikes spent $plain_spent FE; expected 2000"
+    near "$inf_h" 3.75 || fail "the half-infused spike left the cow at $inf_h; expected 3.75 (6.25 damage)"
+    near "$plain_h" 5.0 || fail "the plain spike left the cow at $plain_h; expected 5.0"
+fi
+fi
 
 # --- the space chamber (slice 12) -------------------------------------------
 # The jar's chamber copies a card-sized volume's blocks AND their block entities'
@@ -2556,6 +2910,65 @@ sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
 echo "projector soundon status: $sline"
 echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
     || fail "the projector did not project the formula card's 27 cells after soundon: $sline"
+# Render-models toggle (slice 28): the jar's GUI `PARAM_RENDERMODELS` toggle
+# (saved `render_models`, default off; the apply arm refreshes). Off draws
+# the COL_DEFAULT planes; on draws each cell's block model - for a plain
+# palette-0 cell the dummy SUPPORT state every such cell decodes to, i.e.
+# translucent cyan support cubes in place of the purple planes. The parsed
+# readout still counts the same 27 cells in both states. Same camera spot
+# as the formula/grey frames above. SELFTEST=rendermodels expects the
+# purple planes to survive rendermodelson and fails.
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" rendermodelsoff)
+echo "projector rendermodelsoff: $sline"
+echo "$sline" | grep -q "Projector render models off" \
+    || fail "the projector did not switch render models off: $sline"
+ctl wait 12 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector renderoff status: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
+    || fail "the projector did not project the formula card's 27 cells with render models off: $sline"
+ctl wait 20 >/dev/null
+models_off_shot=$EVIDENCE/e2e-projector-models-off.png
+ctl screenshot "$models_off_shot" >/dev/null 2>&1 || fail "cannot capture the render-models-off frame"
+echo "projector render-models-off screenshot: $models_off_shot"
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" rendermodelson)
+echo "projector rendermodelson: $sline"
+echo "$sline" | grep -q "Projector render models on" \
+    || fail "the projector did not switch render models on: $sline"
+ctl wait 12 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector rendermodeson status: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
+    || fail "the projector did not project the formula card's 27 cells with render models on: $sline"
+ctl wait 20 >/dev/null
+models_on_shot=$EVIDENCE/e2e-projector-models-on.png
+ctl screenshot "$models_on_shot" >/dev/null 2>&1 || fail "cannot capture the render-models-on frame"
+echo "projector render-models-on screenshot: $models_on_shot"
+models_json=$(python3 "$PORT/tools/projector_pixels.py" "$models_off_shot" "$models_on_shot")
+echo "projector model pixels (planes off -> models on): $models_json"
+m_purple_off=$(echo "$models_json" | jq -r '.purple_off')
+m_purple_on=$(echo "$models_json" | jq -r '.purple_on_in_bbox')
+m_changed=$(echo "$models_json" | jq -r '.changed_in_bbox')
+if [ "$SELFTEST" = rendermodels ]; then
+    [ "$m_purple_off" -gt 1000 ] || fail "the render-models-off frame has no purple planes ($m_purple_off purple pixels)"
+    [ "$m_purple_on" -gt $((m_purple_off / 2)) ] \
+        || fail "SELFTEST=rendermodels: the purple planes did not survive rendermodelson ($m_purple_on of $m_purple_off purple pixels remain)"
+else
+    [ "$m_purple_off" -gt 1000 ] || fail "the render-models-off frame has no purple planes ($m_purple_off purple pixels)"
+    [ "$m_purple_on" -le $((m_purple_off / 10)) ] \
+        || fail "purple planes survived render models on: $m_purple_on of $m_purple_off purple pixels remain"
+    [ "$m_changed" -ge $((m_purple_off / 2)) ] \
+        || fail "the render-models-on frame did not redraw the planes as block models: $m_changed changed pixels where $m_purple_off purple pixels stood"
+fi
+sline=$(manswer projector "$PRX" "$PRY" "$PRZ" rendermodelsoff)
+echo "projector rendermodelsoff restore: $sline"
+echo "$sline" | grep -q "Projector render models off" \
+    || fail "the projector did not switch render models back off: $sline"
+ctl wait 12 >/dev/null
+sline=$(manswer projectorstatus "$PRX" "$PRY" "$PRZ")
+echo "projector renderoff restored status: $sline"
+echo "$sline" | grep -q "projecting 27 cells, offset 4, scale 146, angle 0" \
+    || fail "the projector did not project the formula card's 27 cells after render models off: $sline"
 sline=$(manswer projector "$PRX" "$PRY" "$PRZ" unload)
 echo "projector formula unload: $sline"
 echo "$sline" | grep -q "Projector card taken" || fail "the projector did not give the formula card back: $sline"
@@ -2646,4 +3059,114 @@ stone_left=$(chest_count "$QX" $((QY + 1)) "$QZ" minecraft:stone)
 echo "ghost replay chest stone: $stone_left (expected 1683)"
 [ "$stone_left" = 1683 ] || fail "the ghost replay chest holds $stone_left stone, expected 1683 (1728 - 45)"
 
-echo "PASS: all carried recipes craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 cells spend exactly 8100 FE while a void card's spend 6750 FE and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace, /charge and /energy are refused to a level-0 LAN guest (whose /status still answers, the parsed owner energy readout unchanged) while the owner's own replace still sets the replacement and the owner's own /charge fills the buffer to 1000000 FE, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone, and a plain formula card in the projector projects its 27 cells as tinted formula planes at scale 146 while the scan-card hologram is unchanged, and the projector's grayscale toggle greys those purple planes at the jar's 0.21/0.72/0.07 luminance with the parsed readout still counting 27 cells (grayoff restores the purple), and a composer ghost slot stamps stone onto the second child so the ghosted composition projects its 45 cells with the ghost child's stone cells against the plain child's default planes in the projector while the same card still builds all 45 cells in a charged Builder, and the projector's auto-rotate toggle advances the parsed angle between two reads with 27 cells projecting ($rotate_a -> $rotate_b) and holds it steady off ($rotate_c), the manual angle destination then returning it to 0, and the projector's sound toggle answers soundon/soundoff (saved 'sound', default on, no projection refresh as in the jar) with the parsed readout still counting 27 cells in both states"
+# --- the shape card screen (GuiShapeCard, gap 7) ---------------------------
+# The card item's own mod screen: use the card, the mod opens its screen, its
+# shape button rewrites the card, and a Builder reads the new shape back.
+# SELFTEST=cardscreen expects the card to stay on the jar's default box, so a
+# working button makes that leg exit 1.
+say "CARD SCREEN: the shape card opens its own screen on use, and its shape button rewrites the card"
+CSX=$((PX18 - 24)); CSY=101; CSZ=$((PZ18 - 24))
+ctl command "fill $((CSX - 3)) 100 $((CSZ - 3)) $((CSX + 3)) 104 $((CSZ + 3)) minecraft:air" >/dev/null 2>&1 || true
+ctl setblock "$CSX" $((CSY - 1)) "$CSZ" minecraft:stone >/dev/null
+ctl setblock "$CSX" "$CSY" "$CSZ" "$BUILDER" >/dev/null || fail "cannot set the card screen Builder"
+ctl tp "$CSX.5" "$CSY" "$((CSZ + 3)).5" >/dev/null
+ctl wait 10 >/dev/null
+ctl command "clear @a" >/dev/null
+ctl wait 6 >/dev/null
+ctl give "$CARD" 1 >/dev/null || fail "cannot give the card for its screen"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the card for its screen"
+ctl wait 6 >/dev/null
+ctl look 0 -80 >/dev/null 2>&1 || true
+ctl wait 4 >/dev/null
+ctl use-item >/dev/null || fail "the card's use was refused"
+ctl wait 12 >/dev/null
+cscreen=$(ctl screen)
+echo "card screen: $cscreen"
+echo "$cscreen" | jq -e '.screen == "mod"' >/dev/null \
+    || fail "the card's use did not open the mod screen: $cscreen"
+# The shape button is the first widget row of the screen's layout.
+ctl click-at 86 42 >/dev/null || fail "cannot click the shape button"
+ctl wait 6 >/dev/null
+# Apply queues the edited card to the server, which owns the held stack's write.
+ctl click-at 50 138 >/dev/null || fail "cannot click Apply"
+ctl wait 40 >/dev/null
+ctl key escape down >/dev/null 2>&1 || true
+ctl key escape up >/dev/null 2>&1 || true
+ctl wait 6 >/dev/null
+ctl close >/dev/null 2>&1 || true
+ctl wait 6 >/dev/null
+csnow=$(ctl screen | jq -r '.screen')
+[ "$csnow" = playing ] || fail "the card screen did not close: $csnow"
+# The card now names the next shape: install it by the click and read the Builder.
+ctl tp "$CSX.5" "$CSY" "$((CSZ + 3)).5" >/dev/null
+ctl wait 6 >/dev/null
+ctl look-at block "$CSX" "$CSY" "$CSZ" south >/dev/null 2>&1 || true
+ctl wait 6 >/dev/null
+use "$CSX" "$CSY" "$CSZ" south
+ctl wait 20 >/dev/null
+csline=$(status "$CSX" "$CSY" "$CSZ")
+echo "card screen Builder: $csline"
+if [ "$SELFTEST" = cardscreen ]; then
+    echo "$csline" | grep -q "Box (Solid) 5x5x5 offset 0 0 0" \
+        || fail_selftest "the shape button changed the card: expected the old always-default Box, read $csline"
+else
+    echo "$csline" | grep -q "Top Dome (Solid) 5x5x5 offset 0 0 0" \
+        || fail "the shape button did not change the card: $csline"
+fi
+
+# --- fake-player placement: a bed's head (gap 11 / deviation 3) -------------
+# A block whose placement writes more than one cell (a bed's head, a door's top)
+# needs the game's own player placement path: the Builder places through a fake
+# player now, so a bed in the chest above it becomes a foot AND a head.
+# SELFTEST=placedby expects the head cell to be air (the pre-slice behaviour),
+# so a working placement makes that leg exit 1.
+say "PLACEDBY: a bed placed by the Builder gets its head from the game's setPlacedBy"
+PBX=$((PX18 + 30)); PBY=101; PBZ=$((PZ18 + 30))
+ctl command "fill $((PBX - 5)) 100 $((PBZ - 5)) $((PBX + 8)) 106 $((PBZ + 8)) minecraft:air" >/dev/null 2>&1 || true
+ctl command "fill $((PBX - 5)) 100 $((PBZ - 5)) $((PBX + 8)) 100 $((PBZ + 8)) minecraft:stone" >/dev/null
+ctl setblock "$PBX" "$PBY" "$PBZ" "$BUILDER" >/dev/null || fail "cannot set the placed-by Builder"
+ctl setblock "$PBX" $((PBY + 1)) "$PBZ" minecraft:chest >/dev/null
+ctl container "$PBX" $((PBY + 1)) "$PBZ" minecraft:white_bed 2 >/dev/null 2>&1 || fail "cannot put the bed in the chest"
+ctl tp "$PBX.5" "$PBY" "$((PBZ + 3)).5" >/dev/null
+ctl wait 10 >/dev/null
+echo "placedby charge: $(charge "$PBX" "$PBY" "$PBZ")" >&2
+QX=$PBX; QY=$PBY; QZ=$PBZ; qface=south
+ctl command "clear @a" >/dev/null
+ctl wait 4 >/dev/null
+ctl give "$CARD" 1 >/dev/null || fail "cannot give the placed-by card"
+ctl wait 6 >/dev/null
+ctl select "$CARD" >/dev/null || fail "cannot select the placed-by card"
+ctl wait 6 >/dev/null
+line=$(answer shape box 1 1 1)
+echo "$line" | grep -q "Box (Solid) 1x1x1" || fail "the placed-by card was not written: $line"
+line=$(answer offset 2 0 0)
+echo "$line" | grep -q "Card offset set to 2 0 0" || fail "the placed-by offset: $line"
+install_held_card "Box (Solid) 1x1x1 offset 2 0 0"
+ctl wait 60 >/dev/null
+pline=$(status "$PBX" "$PBY" "$PBZ")
+echo "placedby status: $pline"
+echo "$pline" | grep -q "1 cells, 1 placed, scan complete" || fail "the bed pass did not place one cell: $pline"
+bed_foot=$(block_state "$((PBX + 2))" "$PBY" "$PBZ")
+echo "bed foot: $bed_foot"
+echo "$bed_foot" | grep -q "minecraft:white_bed" || fail "the Builder did not place the bed's foot: $bed_foot"
+echo "$bed_foot" | grep -q "part=foot" || fail "the placed bed is not the foot: $bed_foot"
+bed_head=""
+for delta in "-1 0" "1 0" "0 -1" "0 1"; do
+    hx=$((PBX + 2 + ${delta% *})); hz=$((PBZ + ${delta#* }))
+    hstate=$(block_state "$hx" "$PBY" "$hz")
+    if echo "$hstate" | grep -q "part=head"; then
+        bed_head="$hx $PBY $hz"
+        echo "bed head: $hstate"
+    fi
+done
+if [ "$SELFTEST" = placedby ]; then
+    [ -z "$bed_head" ] || fail_selftest "the fake-player placement wrote the bed's head at $bed_head; the pre-slice behaviour is air"
+else
+    [ -n "$bed_head" ] || fail "the bed has no head: the placement wrote one cell only ($bed_foot)"
+fi
+beds_left=$(chest_count "$PBX" $((PBY + 1)) "$PBZ" minecraft:white_bed)
+echo "beds left in the chest: $beds_left (expected 1)"
+[ "$beds_left" -eq 1 ] || fail "the chest holds $beds_left beds, expected 1 (2 - 1 placed)"
+
+echo "PASS: the carried recipes this game can supply craft in a real crafting table (the shape card from 4 paper, 2 bricks, 1 iron ingot and 2 redstone; the Builder from 4 bricks, an ender pearl, 3 redstone and a machine frame when the sibling rftoolsbase package is present) with their ingredients consumed and their wrong-ingredient controls empty, the game log has no rejected ingredient, the Builder fills its 3x3x3 box from the chest above it (24 placed, 64 -> 40), a hollow 5x5x5 is a 98-cell shell (92 placed against a full chest), a box outside the world border builds 0 and spends nothing, a quarry card over 27 cells breaks them and leaves the configured replacement (25 cobblestone collected, the gravel and the tag-matched coarse dirt voided and not collected), the quarry card keeps its type and void list when it is taken out and put back, tag matching off collects the coarse dirt again, /rftoolsbuilder replace changes the replacement, a void card over 27 stone leaves 27 dirt with 27 quarried and 27 voided and collects nothing while a normal quarry card on the same rig collects all 27, a box card on the same rig collects nothing, a charged quarry's 27 stone cells spend exactly 40500 FE (the jar's per-block hardness multiplier, 27 x 300 x 5) while the same volume of obsidian spends 826200 FE (27 x 300 x 102), a silk card's 27 stone cells spend 121500 FE (27 x 900 x 5) and a fortune card's 81000 FE (27 x 600 x 5), and a void card's spend 33750 FE (27 x 250 x 5), an infused Builder (saved infusable 128, factor 0.5) spends 33750 FE where the same 27 stone cells un-infused spend 40500, and a fully infused 125-cell quarry finishes inside the card install's wait while the un-infused one has not and an empty buffer stalls at 0 quarried with 'not enough power', the Builder's loot table drops it, the card goes in, comes back out, resets to the 5x5x5 default, the placed volume survives a relaunch, a deny filter skips its 18 stone cells and spends exactly 18 x 50 = 900 FE on them while an empty filter spends 0, and a deny filter on a QUARRY card skips its 18 stone cells without breaking them or collecting their drops (9 quarried, 18 skipped, 900 FE, the chest holds only the 9 allowed dirt drops) while a filterless quarry on the same rig collects all 27, a pump card over 27 water sources moves exactly 27 x 1000 = 27000 mB into the Builder's tank and leaves the cells as air, a liquid card places the 27 buckets back and drains the tank to 0, a quarry card on the same water rig collects no fluid, and a mover controller spends the jar's 1000 FE to send a NoAI cow from a source mover to an available destination mover over exactly 4 interpolated ticks (arriving at the destination, not the source, with the marker block present) while a cardless source refuses the move and leaves its cow in place, and an infused mover controller (saved infusable 128, factor 0.5) spends 750 FE on the same 4-tick move where the plain controller spends 1000 and its /moverstatus reads 'infusion 0.5', and a charged shield projector composes a 27-cell volume whose generic spikes hurt the cow inside it while an identical cow outside stays at 10 health and an uncharged projector leaves its cow at 10 too, with the shield block and template block read back from the game, and a space chamber MOVE carries a NoAI cow and a 3x3x3 volume's nine floor blocks from the source to the destination (9 acted, offset 6 0 0) leaving the source empty while a COPY keeps the source cow and blocks and clones the source Builder's saved 5000 FE compound onto the destination Builder, with the controller and its status read back from the game, and a composer card built from two 3x3x3 child boxes at offsets 0 and 2 whose 45-cell union is filled by a charged Builder (the chest losing exactly 45 stone) while a scan card records a 27-stone volume and re-plays all 27 around another Builder, and a progress HUD paints a 27-segment bar whose magenta fill area at 9 of 27 placed cells is exactly 9/27 of a full 27-of-27 bar (the count the /status readout printed) and vanishes when no Builder is targeted, and in-world hilight boxes drawn as world geometry track the Builder's acted cells: a partial pass paints its acted fraction of a full pass's cyan area to within one cell (the count the /status readout printed) and the boxes vanish when no Builder is targeted, a quarry over a bedrock cell leaves it bedrock and counts it skipped (26 quarried, 1 skipped) while a world-border-protected quarry mines only its 9 inside cells and leaves the 18 outside cells untouched, and /rftoolsbuilder replace, /charge and /energy are refused to a level-0 LAN guest (whose /status still answers, the parsed owner energy readout unchanged) while the owner's own replace still sets the replacement and the owner's own /charge fills the buffer to 1000000 FE, and the Builder GUI opens on its two container slots with the card in the first, its restart button re-runs a finished pass (1 placed, 26 skipped, the broken centre cell replaced) and a click-slot takes the card out of the Builder and puts it back (no shape card, then Box (Solid) 3x3x3 offset 6 0 0 again), and the scanner block captures a 27-stone volume into its output card (dim 3x3x3, centre scanner+6 2 0, progress 100) which the projector then projects as 27 cells at scale 146 while a charged Builder replays the same card for exactly 13500 FE, and the composer block writes the two-tab 45-cell union onto its output card for a charged Builder to build for exactly 22500 FE with the chest losing exactly 45 stone, and a plain formula card in the projector projects its 27 cells as tinted formula planes at scale 146 while the scan-card hologram is unchanged, and the projector's grayscale toggle greys those purple planes at the jar's 0.21/0.72/0.07 luminance with the parsed readout still counting 27 cells (grayoff restores the purple), and a composer ghost slot stamps stone onto the second child so the ghosted composition projects its 45 cells with the ghost child's stone cells against the plain child's default planes in the projector while the same card still builds all 45 cells in a charged Builder, and the projector's auto-rotate toggle advances the parsed angle between two reads with 27 cells projecting ($rotate_a -> $rotate_b) and holds it steady off ($rotate_c), the manual angle destination then returning it to 0, and the projector's sound toggle answers soundon/soundoff (saved 'sound', default on, no projection refresh as in the jar) with the parsed readout still counting 27 cells in both states, and the projector's render-models toggle redraws the purple planes as translucent support-block models ($m_purple_off purple pixels to $m_purple_on, $m_changed changed in the box) with the parsed readout still counting 27 cells, and the shape card opens its own screen on use where its shape button rewrites the card (a Builder reading Top Dome where the default was Box), and a bed in the chest above a Builder is placed on both cells: the foot where the card aimed and the head on an adjacent cell with part=head (the game's own setPlacedBy), the chest losing exactly one bed"

@@ -2,10 +2,13 @@
 """Count the progress HUD's magenta fill pixels in a `ctl screenshot --offscreen` PNG.
 
 The Builder HUD paints one segment per cell and fills the first `placed` of
-them with opaque magenta (0xFFFF00FF). Nothing in the e2e arena carries that
-colour, so every magenta pixel in the frame belongs to the HUD. Counting the
-whole frame (rather than a guessed GUI box) makes the assertion independent of
-the window's GUI scale. Stdlib only, as in `moreoverlays/tools/png_counts.py`.
+them with opaque magenta (0xFFFF00FF, `runtime::HUD_FILL_ARGB`). Counting
+exactly that colour - not a range of magenta-ish ones - makes the count the
+HUD's own: the game's other UI carries near-magentas that a range picks up
+(measured on the hosted runner: the loose count read 18 of 27 cells where the
+status said 9, while the exact count read 9). Counting the whole frame (rather
+than a guessed GUI box) keeps the assertion independent of the window's GUI
+scale. Stdlib only, as in `moreoverlays/tools/png_counts.py`.
 """
 from __future__ import annotations
 
@@ -79,8 +82,8 @@ def count(path: str) -> dict:
             a = pix[i + 3] if channels == 4 else 255
             if a < 64:
                 continue
-            # Opaque magenta: red and blue both strong, green far weaker.
-            if r > 120 and b > 120 and g < r - 60 and g < b - 60:
+            # Exactly the HUD's opaque fill colour: red and blue full, green none.
+            if (r, g, b) == (255, 0, 255):
                 magenta += 1
                 if x < min_x:
                     min_x = x

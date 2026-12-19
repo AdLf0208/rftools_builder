@@ -28,7 +28,8 @@ use mod_api::{
     self, ClientHost, ComponentTypesEvent, Flow, GuiLayerDrawEvent, Hooks, HostSide,
     PlayerContainerOpenEvent, RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar,
     RegistrationContext, RenderLevelStageEvent, RightClickBlockEvent, RunModCommandEvent,
-    ServerHost,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenRenderPostEvent, ServerHost,
 };
 
 /// The mod holds no state of its own: a Builder's progress is its block
@@ -97,5 +98,46 @@ impl Hooks for Mod {
     /// one per acted cell, from that same saved progress.
     fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
         support::on_render_level_stage(host, event);
+    }
+
+    /// The shape card screen, drawn when it is the open mod screen.
+    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        support::on_card_screen_render(host, event)
+    }
+
+    /// A press on the card screen's buttons or text fields.
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        support::on_card_screen_press(host, event)
+    }
+
+    /// A release of a drag the card screen's text field began.
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        support::on_card_screen_release(host, event)
+    }
+
+    /// A key on the card screen: Tab moves the focus, Enter presses, a field edits.
+    fn screen_key_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenKeyPressedPreEvent<'_>,
+    ) -> Flow {
+        support::on_card_screen_key(host, event)
+    }
+
+    /// A typed character into the card screen's focused text field.
+    fn screen_char_typed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenCharTypedPreEvent<'_>,
+    ) -> Flow {
+        support::on_card_screen_char(host, event)
     }
 }
