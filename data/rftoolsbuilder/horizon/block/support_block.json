@@ -1,0 +1,47 @@
+{
+  "collision_shapes": {
+    "default": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    ]
+  },
+  "default_state": {
+    "status": "ok"
+  },
+  "item": true,
+  "properties": {
+    "explosion_resistance": 0.0,
+    "hardness": 0.0,
+    "occludes": false,
+    "sounds": "minecraft:stone"
+  },
+  "shapes": {
+    "default": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    ]
+  },
+  "state_properties": {
+    "status": {
+      "type": "enum",
+      "values": [
+        "ok",
+        "warn",
+        "error"
+      ]
+    }
+  },
+  "template": "minecraft:stone"
+}

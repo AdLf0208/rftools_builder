@@ -10,44 +10,50 @@
 //! `skipped`, `done`, `refusal`) and its card is the container's one slot, so
 //! both survive a relaunch and a broken Builder drops its card with the block.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
+use mod_api::client::widgets::{Button, Outcome, TextField, WidgetId, Widgets};
 use mod_api::{
     self, BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockEntitySubmitEvent,
     BlockEntityTickEvent, BlockEntityTicksEvent, BlockEntityUpdateTagEvent, BlockKey, BlockPart,
     BlockState, BlockUpdateFlags, Capability, ClientHost, Command, CommandArgumentValue,
-    CommandSource, Component, Compound, CrosshairTarget, CubeFace, ENERGY, Flow, GuiLayer,
-    GuiLayerDrawEvent, GuiLayerPlacement, Hand, Host, HostBlockStates, HostSide, HostTransaction,
-    ITEMS, Identifier, InteractionResult, ItemPart, ItemResource, ItemStack, LevelRef, LevelSide,
-    MenuButtonEvent, ModContainer, ModEnergyBuffer, ModFluidTanks, PlayerContainerOpenEvent,
-    PlayerRef, RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext,
-    RenderLevelStage, RenderLevelStageEvent, ResourceHandler, RightClickBlockEvent,
-    RunModCommandEvent, Screen, ScreenClickEvent, ScreenDrawEvent, ScreenEvent, ServerHost,
-    SoundSource, Tag, Text, TicketController, TicketOwner, UseOnEvent, WorldDepth, WorldLine,
+    CommandSource, Component, Compound, CrosshairTarget, CubeFace, ENERGY, EntityUuid, Flow,
+    GuiLayer, GuiLayerDrawEvent, GuiLayerPlacement, Hand, Host, HostBlockStates, HostSide,
+    HostTransaction, IPayloadContext, ITEMS, Identifier, InteractionResult, ItemPart, ItemResource,
+    ItemStack, LevelRef, LevelSide, MenuButtonEvent, ModContainer, ModEnergyBuffer, ModFluidTanks,
+    OnBlockPlacedByEvent, PayloadBytes, PayloadId, PlayerContainerOpenEvent, PlayerRef,
+    PlayerWorldRefusal, RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar,
+    RegistrationContext, RenderLevelStage, RenderLevelStageEvent, ResourceHandler,
+    RightClickBlockEvent, RunModCommandEvent, Screen, ScreenCharTypedPreEvent, ScreenClickEvent,
+    ScreenDrawEvent, ScreenEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenRenderPostEvent, ServerHost, SoundSource, Tag, Text,
+    TicketController, TicketOwner, UseItemEvent, UseOnEvent, UseWithoutItemEvent, WorldDepth,
+    WorldLine,
 };
 
 use crate::runtime::{
-    self, BLOCKS_PER_TICK, BUILDER_CELLS, CHARGE_DENIED, COMPOSER_TABS, Card, CardKind, CellCharge,
-    CellFacts, ChamberMode, ChamberStatus, ComposerInput, DONT_REMOVE_ME, ENERGY_CAPACITY,
-    ENERGY_MAX_INSERT, EnergyStatus, FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode,
-    FluidFacts, FluidStatus, FluidStep, FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT,
-    GUI_INVENTORY_X, GUI_INVENTORY_Y, GUI_RESTART_RECT, GUI_WIDTH, GuiState, INFUSION_FACTOR,
-    LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK, MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST,
-    MOV_SLOT_DONE, MOV_SLOT_FLAGS, MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF,
-    MOVER_CONTROLLER_RECEIVE, MOVER_HAS_CARD, MOVER_MOVING, MoverStatus,
-    PROJECTOR_DEFAULT_OFFSET_INT, PROJECTOR_DEFAULT_SCALE_INT, Progress, ProjectorStatus,
-    QUARRY_REPLACE, QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal, RefusalReason,
+    self, BUILDER_CELLS, CHARGE_DENIED, COMPOSER_TABS, Card, CardKind, CellCharge, CellFacts,
+    ChamberMode, ChamberStatus, ComposerInput, DONT_REMOVE_ME, ENERGY_CAPACITY, ENERGY_MAX_INSERT,
+    EnergyStatus, FLUID_TANK_CAPACITY, FORTUNE_LEVEL, Filter, FilterMode, FluidFacts, FluidStatus,
+    FluidStep, FluidWait, GUI_BUTTON_RESTART, GUI_ENERGY_RECT, GUI_HEIGHT, GUI_INVENTORY_X,
+    GUI_INVENTORY_Y, GUI_RESTART_RECT, GUI_WIDTH, GuiState, LEVEL_GAMEMASTERS, LOOKUPS_PER_TICK,
+    MOV_SLOT_COUNT, MOV_SLOT_DELIVERED, MOV_SLOT_DEST, MOV_SLOT_DONE, MOV_SLOT_FLAGS,
+    MOV_SLOT_TOTAL, MOVER_CONTROLLER_MAX_RF, MOVER_CONTROLLER_RECEIVE, MOVER_GRABBED,
+    MOVER_HAS_CARD, MOVER_MOVING, MoverStatus, PROJECTOR_DEFAULT_OFFSET_INT,
+    PROJECTOR_DEFAULT_SCALE_INT, Progress, ProjectorCellDraw, ProjectorStatus, QUARRY_REPLACE,
+    QUARRY_TOOL, Quarry, QuarryStep, REPLACE_DENIED, Refusal, RefusalReason,
     SCANNER_SURFACE_PER_TICK, SHIELD_MAX_RF, SHIELD_MAX_SIZE, SHIELD_RECEIVE_PER_TICK, Scan, Shape,
     ShapeOperation, ShieldMode, Status, SupportStatus, Voiding, adjusted_cost, arrival_flags,
     arrived, cell_cost, chamber_cost, chamber_line, chamber_plan, charge_permitted,
     composer_children, composer_line, controller_line, energy_line, filter_match, filter_skip_cost,
-    fluid_cost, fluid_line, fluid_step, grab_volume, gui_button_at, gui_energy_data, gui_restart,
-    gui_slot_positions, mover_available, mover_line, moving_position, power_per_move,
-    projector_angle_tick, projector_line, projector_plane_cells, projector_plane_tint,
-    projector_scale_of_int, projector_step, replace_permitted, scanner_clamp_dimension,
-    scanner_clamp_offset, scanner_line, scanner_progress, shield_line, shield_powered,
-    shield_rf_per_tick, shield_spike_damage, shield_spike_rf, shield_volume, source_to_dest,
-    step_delta, tank_after, total_ticks,
+    fluid_cost, fluid_line, fluid_step, grab_aabb, grab_in_aabb, grabbed_ids, gui_button_at,
+    gui_energy_data, gui_restart, gui_slot_positions, infusion_factor, mover_available, mover_line,
+    parse_vehicle_cells, power_per_move, projector_angle_tick, projector_cell_draw, projector_line,
+    projector_plane_cells, projector_plane_tint, projector_scale_of_int, projector_step,
+    replace_permitted, scanner_clamp_dimension, scanner_clamp_offset, scanner_line,
+    scanner_progress, set_grabbed, set_vehicle, shield_line, shield_powered, shield_rf_per_tick,
+    shield_spike_damage, shield_spike_rf, shield_volume, source_to_dest, step_delta, tank_after,
+    total_ticks, transfer_vehicle, vehicle_cells,
 };
 
 /// The compound key type, taken from `Tag::String`'s own payload: the API does not re-export the
@@ -186,6 +192,10 @@ const K_ENERGY: &str = "energy";
 const K_ENERGY_SPENT: &str = "energySpent";
 /// FE spent specifically on filtered-out cells (`builderRfPerSkipped`).
 const K_FILTER_SPENT: &str = "filterSpent";
+/// The Builder's own infused level, `DefaultInfusable`'s saved int: seeded from the placed
+/// item's `rftoolsbase:infused` component (the sibling port's form of `mcjtylib:infusable`)
+/// and read by the cost and speed multipliers.
+const K_INFUSED: &str = "infusable";
 
 /// The card's refusal codes in the saved compound.
 const REFUSAL_NONE: i8 = 0;
@@ -258,6 +268,24 @@ const K_CHAMBER_OFFSET_Y: &str = "offsetY";
 const K_CHAMBER_OFFSET_Z: &str = "offsetZ";
 const K_CHAMBER_CELLS: &str = "cells";
 const K_CHAMBER_ACTED: &str = "acted";
+/// The controller's collected-cells repository (slice 41): a list of compounds,
+/// one per stored cell - `x`, `y`, `z`, the canonical block state string and,
+/// for a machine, its saved compound under `data`. The jar keeps its channel
+/// registry in world saved data (`SpaceChamberRepository`); this package keeps
+/// the collected cells on the controller that collected them.
+const K_CHAMBER_STORE: &str = "store";
+const K_STORE_X: &str = "x";
+const K_STORE_Y: &str = "y";
+const K_STORE_Z: &str = "z";
+const K_STORE_STATE: &str = "state";
+const K_STORE_DATA: &str = "data";
+/// The jar's `BuilderData.Flags.entityMode` (default off), saved on the controller
+/// that executes the pass (the executor stand-in, slice 40's difference 1).
+const K_CHAMBER_ENTITY_MODE: &str = "entityMode";
+/// The jar's `BuilderData.Flags.supportMode` (default off), saved on the same
+/// controller: with it on a pass leaves support markers, with it off their
+/// volume is cleared.
+const K_CHAMBER_SUPPORT_MODE: &str = "supportMode";
 /// The cube the command copies: a 3×3×3 volume, the jar's card-sized chamber.
 const CHAMBER_SIDE: i32 = 3;
 const CHAMBER_CELLS: u32 = (CHAMBER_SIDE * CHAMBER_SIDE * CHAMBER_SIDE) as u32;
@@ -318,6 +346,18 @@ fn shield_energy_of(nbt: &Compound) -> u32 {
 
 fn set_shield_energy(nbt: &mut Compound, amount: u32) {
     nbt.insert(key!(K_ENERGY), Tag::Int(amount.min(SHIELD_MAX_RF) as i32));
+}
+
+/// One shield spike at the projector's own saved infused level: the jar's
+/// `(int)(rfPerSpike * costFactor * (4 - factor) / 4)` FE and
+/// `5.0 * damageFactor * (1 + factor / 2)` damage. At level 128 (factor 0.5)
+/// that is 875 FE and 6.25 damage where a plain projector pays 1000 and 5.0.
+fn shield_spike(infused: i32, mode: ShieldMode) -> (u32, f32) {
+    let factor = runtime::infusion_factor(infused);
+    (
+        shield_spike_rf(mode, factor, 1.0),
+        shield_spike_damage(1.0, factor),
+    )
 }
 
 // --- the scanner module blocks (slice 18, gap 6) ---------------------------
@@ -396,6 +436,22 @@ const K_PROJ_AUTOROTATE: &str = "rot";
 /// The jar's own saved key for the projector's sound toggle
 /// (`ProjectorTileEntity` saves the field as `"sound"`, GUI `PARAM_SOUND`).
 const K_PROJ_SOUND: &str = "sound";
+/// The jar's own saved key for the projector's render-models toggle
+/// (`ProjectorTileEntity` saves the field as `"render_models"`,
+/// GUI `PARAM_RENDERMODELS`).
+const K_PROJ_RENDER_MODELS: &str = "render_models";
+/// The support block (`SupportBlock`): the dummy state every palette-0
+/// projector cell decodes to upstream, drawn as a block model when the
+/// projector's render-models toggle is on, and the chamber's plan marker.
+const SUPPORT_BLOCK: &str = "rftoolsbuilder:support_block";
+
+static SUPPORT_KEY: OnceLock<BlockKey> = OnceLock::new();
+
+fn support_key() -> BlockKey {
+    *SUPPORT_KEY
+        .get()
+        .expect("registration runs before every hook")
+}
 /// Cells drawn by one projector submit at most; a scan volume past the cap is
 /// drawn truncated (the jar sends planes per cell over the network instead).
 const PROJECTOR_MAX_DRAW_CELLS: usize = 8192;
@@ -425,10 +481,6 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     let slots: Vec<usize> = vec![SLOT_CARD, SLOT_FILTER];
     // `..Default::default()` keeps a field a later game build adds from breaking
     // this literal (`cargo horizon-mod check` asks for it).
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let container = ModContainer {
         slots: CARD_SLOTS,
         faces: std::array::from_fn(|_| slots.clone()),
@@ -439,24 +491,18 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
         // itself is asked for with `/rftoolsbuilder gui <pos>`, as
         // `rftoolsstorage` and `bibliocraft` ask for theirs.
         menu: Some(MENU.to_owned()),
-        ..ModContainer::default()
     };
     registrar.block_container(&block, container);
     // The jar's `GenericEnergyStorage(1_000_000, 20_000)`: a buffer that takes FE from any
     // side but gives none out (the Builder has no energy output). Its amount lives in the
     // saved compound's `energy` int, so a reload keeps it and the tick reads it there (the
     // capability is deliberately unavailable to a block entity during its own tick).
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let battery = ModEnergyBuffer {
         capacity: ENERGY_CAPACITY,
         max_insert: ENERGY_MAX_INSERT,
         max_extract: 0,
         insert_faces: [true; 6],
         extract_faces: [false; 6],
-        ..ModEnergyBuffer::default()
     };
     registrar.block_energy(&block, battery);
     // The jar pumps fluid into (and places it from) a tank above or below the Builder. This
@@ -483,17 +529,12 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&mover_kind, Mover)
         .expect("one Part per mover block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let mover_container = ModContainer {
         slots: 1,
         faces: std::array::from_fn(|_| vec![0]),
         inputs: vec![0],
         outputs: vec![0],
         menu: None,
-        ..ModContainer::default()
     };
     registrar.block_container(&mover_block, mover_container);
 
@@ -509,17 +550,12 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&controller_kind, MoverController)
         .expect("one Part per controller block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let controller_battery = ModEnergyBuffer {
         capacity: MOVER_CONTROLLER_MAX_RF as i32,
         max_insert: MOVER_CONTROLLER_RECEIVE as i32,
         max_extract: MOVER_CONTROLLER_MAX_RF as i32,
         insert_faces: [true; 6],
         extract_faces: [true; 6],
-        ..ModEnergyBuffer::default()
     };
     registrar.block_energy(&controller_block, controller_battery);
 
@@ -539,17 +575,12 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&shield_kind, ShieldProjector)
         .expect("one Part per shield projector block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let shield_battery = ModEnergyBuffer {
         capacity: SHIELD_MAX_RF as i32,
         max_insert: SHIELD_RECEIVE_PER_TICK as i32,
         max_extract: 0,
         insert_faces: [true; 6],
         extract_faces: [false; 6],
-        ..ModEnergyBuffer::default()
     };
     registrar.block_energy(&shield_block, shield_battery);
 
@@ -576,19 +607,19 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&chamber_kind, ChamberController)
         .expect("one Part per space chamber controller block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let chamber_battery = ModEnergyBuffer {
         capacity: CHAMBER_MAX_RF as i32,
         max_insert: CHAMBER_RECEIVE as i32,
         max_extract: CHAMBER_MAX_RF as i32,
         insert_faces: [true; 6],
         extract_faces: [true; 6],
-        ..ModEnergyBuffer::default()
     };
     registrar.block_energy(&chamber_block, chamber_battery);
+    // The support block is the chamber's plan marker: its Part clears the
+    // connected chain on a click that reaches the block (`SupportBlock.useWithoutItem`).
+    let support_block = registrar.block_key(SUPPORT_BLOCK);
+    let _ = SUPPORT_KEY.set(support_block);
+    registrar.attach_block_part(support_block, "support", std::sync::Arc::new(SupportPart));
 
     // --- the scanner module (slice 18) ---------------------------------------
     // The scanner declares the jar's four slots (IN, OUT, FILTER, MODIFIER);
@@ -605,17 +636,12 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&scanner_kind, Scanner)
         .expect("one Part per scanner block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let scanner_container = ModContainer {
         slots: 4,
         faces: std::array::from_fn(|_| vec![0, 1, 2, 3]),
         inputs: vec![0, 1],
         outputs: vec![0, 1],
         menu: None,
-        ..ModContainer::default()
     };
     registrar.block_container(&scanner_block, scanner_container);
 
@@ -630,17 +656,12 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&composer_kind, Composer)
         .expect("one Part per composer block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let composer_container = ModContainer {
         slots: 19,
         faces: std::array::from_fn(|_| (0..19).collect()),
         inputs: (1..19).collect(),
         outputs: vec![0],
         menu: None,
-        ..ModContainer::default()
     };
     registrar.block_container(&composer_block, composer_container);
 
@@ -654,22 +675,54 @@ pub(crate) fn register(registrar: &mut dyn Registrar, _cx: &RegistrationContext)
     registrar
         .block_entity_part(&projector_kind, Projector)
         .expect("one Part per projector block-entity type");
-    #[expect(
-        clippy::needless_update,
-        reason = "the update is for a field a later game build may add"
-    )]
     let projector_container = ModContainer {
         slots: 1,
         faces: std::array::from_fn(|_| vec![0]),
         inputs: vec![0],
         outputs: vec![0],
         menu: None,
-        ..ModContainer::default()
     };
     registrar.block_container(&projector_block, projector_container);
 
     let card = registrar.item_key(CARD_ITEM);
     registrar.item_part(card, ShapeCardItem);
+    // The Builder's own item Part: a placed Builder is seeded with the item's infused level
+    // (`DefaultInfusable.applyImplicitComponents`), the one handoff the infuser's work would use.
+    let builder_item = registrar.item_key(BLOCK);
+    registrar.item_part(builder_item, BuilderItem);
+    // The card screen's edit channel: the client queues it from the screen, the
+    // server writes it onto the held card.
+    register_card_channel(registrar);
+}
+
+/// The support block's Part: the chamber's marker, cleared by hand.
+struct SupportPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for SupportPart {
+    /// `SupportBlock.useWithoutItem`: on the server (main hand only, as the
+    /// hook is scoped), clear the whole connected chain and answer as the jar's
+    /// `super` does - `PASS`, so the click is not consumed.
+    fn use_without_item(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut UseWithoutItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let level = host.level(event.click.dimension.key().id())?;
+        let support = support_key();
+        let chain = runtime::support_chain(event.click.pos, |pos| {
+            level.block(&*host, pos) == Some(support)
+        });
+        if chain.is_empty() {
+            return None;
+        }
+        let air = host.block_state_id("minecraft:air")?;
+        let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS;
+        for pos in chain {
+            let _ = level.set_block(host, pos, air, flags);
+        }
+        Some(InteractionResult::Pass)
+    }
 }
 
 /// The Builder's Part: it ticks, and everything else is per-tick work.
@@ -753,6 +806,9 @@ fn gui_screen() -> Screen {
     Screen {
         width: GUI_WIDTH,
         height: GUI_HEIGHT,
+        // At ee172b7 `Screen::slots` is `Vec<Option<[f32; 2]>>`: the former
+        // `ScreenSlot { position, no_item_icon }` wrapper was retired, and this
+        // menu never set `no_item_icon` anyway.
         slots: gui_slot_positions().into_iter().map(Some).collect(),
         inventory_y: GUI_INVENTORY_Y,
         inventory_x: GUI_INVENTORY_X,
@@ -1631,6 +1687,34 @@ fn set_energy(nbt: &mut Compound, amount: u32) {
     nbt.insert(key!(K_ENERGY), Tag::Int(amount as i32));
 }
 
+/// The Builder's own infused level (`DefaultInfusable.getInfused()`), 0 when the compound has
+/// none, clamped to the jar's cap.
+fn infused_of(nbt: &Compound) -> i32 {
+    match nbt.get(&key!(K_INFUSED)) {
+        Some(Tag::Int(value)) => (*value).clamp(0, runtime::MAX_INFUSE),
+        _ => 0,
+    }
+}
+/// The controller's saved entity-mode flag (the jar's `BuilderData.Flags.entityMode`):
+/// absent reads off, the jar's `DEFAULT_FLAGS`.
+fn chamber_entity_mode_of(nbt: &Compound) -> bool {
+    chamber_flag_of(nbt, K_CHAMBER_ENTITY_MODE)
+}
+
+fn chamber_support_mode_of(nbt: &Compound) -> bool {
+    chamber_flag_of(nbt, K_CHAMBER_SUPPORT_MODE)
+}
+
+/// One saved boolean flag of the controller's compound (the entity and support
+/// modes): a byte or an int, absent reads off.
+fn chamber_flag_of(nbt: &Compound, saved: &str) -> bool {
+    match nbt.get(&key!(saved)) {
+        Some(Tag::Byte(flag)) => *flag != 0,
+        Some(Tag::Int(flag)) => *flag != 0,
+        _ => false,
+    }
+}
+
 /// What the Builder's fluid tank holds, read from the `fluids` compound the game's
 /// tank backend reads: a list of `{Fluid, Amount}` entries, one per declared tank.
 fn tank_of(nbt: &Compound) -> (Option<String>, u32) {
@@ -1665,11 +1749,10 @@ fn set_tank(nbt: &mut Compound, fluid: Option<&str>, amount: u32) {
     nbt.insert(key!(K_FLUIDS), Tag::List(vec![Tag::Compound(entry)]));
 }
 
-/// Charge one cell's cost to this Builder's buffer. Nothing is written and `false` is returned
-/// when the buffer cannot pay, so a stalled cell never acts for free (`GenericEnergyStorage`'s
-/// `consumeEnergy` after the jar's "Not enough power!" check).
-fn spend(nbt: &mut Compound, spent: &mut u64, base: u32) -> bool {
-    let cost = adjusted_cost(base, INFUSION_FACTOR);
+/// Charge an exact, already-computed cost to this Builder's buffer. Nothing is written and
+/// `false` is returned when the buffer cannot pay, so a stalled cell never acts for free
+/// (`GenericEnergyStorage`'s `consumeEnergy` after the jar's "Not enough power!" check).
+fn spend_cost(nbt: &mut Compound, spent: &mut u64, cost: u32) -> bool {
     let held = energy_of(nbt);
     if held < cost {
         return false;
@@ -1677,6 +1760,11 @@ fn spend(nbt: &mut Compound, spent: &mut u64, base: u32) -> bool {
     set_energy(nbt, held - cost);
     *spent += u64::from(cost);
     true
+}
+
+/// Charge one cell's base cost at the Builder's own infusion factor.
+fn spend(nbt: &mut Compound, spent: &mut u64, base: u32, factor: f32) -> bool {
+    spend_cost(nbt, spent, adjusted_cost(base, factor))
 }
 
 /// Charge a filtered-out cell the jar's `builderRfPerSkipped`. Upstream calls
@@ -1795,7 +1883,7 @@ fn apply_ticket_plan(host: &mut dyn ServerHost, builder: [i32; 3], plan: runtime
 }
 
 /// One server tick of a Builder: walk the shape and place a block into each
-/// cell that can take one, at the jar's [`BLOCKS_PER_TICK`].
+/// cell that can take one, at the jar's `quarryBaseSpeed` (8) plus its infusion bonus.
 ///
 /// The Builder waits at a cell it has no block for (upstream's `waitMode`, its
 /// default), reports `Unchanged` when there was nothing to do, and completes
@@ -1962,9 +2050,12 @@ fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         return;
     }
 
+    // The Builder's own infused level (`DefaultInfusable`): cost and walk speed both read it.
+    let infused = infused_of(&event.entity.nbt);
+    let factor = runtime::infusion_factor(infused);
     let mut acted = 0;
     let mut steps = 0;
-    while acted < BLOCKS_PER_TICK && steps < LOOKUPS_PER_TICK {
+    while acted < runtime::cells_per_tick(infused) && steps < LOOKUPS_PER_TICK {
         let Some(cursor) = scan.cursor else {
             break;
         };
@@ -2003,6 +2094,7 @@ fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                 &mut event.entity.nbt,
                 &mut state.energy_spent,
                 &mut state.filter_skipped,
+                factor,
             ) {
                 QuarryCell::Skip => state.progress.skipped += 1,
                 QuarryCell::Void => {
@@ -2137,6 +2229,7 @@ fn tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                     cursor,
                     &mut event.entity.nbt,
                     &mut state.energy_spent,
+                    factor,
                 ) {
                     Placed::Yes => {
                         acted += 1;
@@ -2222,15 +2315,19 @@ fn write_mover_data(host: &mut dyn ServerHost, pos: [i32; 3], mut slots: Vec<i32
 
 /// One mover tick. The jar's `EntityMovementLogic.actualMoveServer` writes each
 /// grabbed entity's position by the interpolated per-tick delta, then calls
-/// `arriveAtDestination` when `gameTime - starttick >= totalTicks`. The port
-/// keeps the schedule in `runtime.rs` and re-reads the grab volume each tick
-/// (a recorded difference: the jar holds entity ids from grab time).
+/// `arriveAtDestination` when `gameTime - starttick >= totalTicks`. The grab
+/// itself (`grabEntities`) runs once per move, at the source, over the AABB of
+/// the vehicle card's own blocks; the ids it found are the map
+/// (`grabbedEntities`) every later tick follows, so an entity that walks into
+/// the path mid-move is never caught and one that leaves it is still carried.
 fn mover_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let at = event.pos;
     let flags = event.entity.data.get(MOV_SLOT_FLAGS).copied().unwrap_or(0);
     if flags & MOVER_MOVING == 0 {
         return;
     }
+    // The command channel's layout: a mover that never saw one has no slots to write.
+    event.entity.data.resize(MOV_SLOT_COUNT, 0);
     let total = event.entity.data.get(MOV_SLOT_TOTAL).copied().unwrap_or(0) as i64;
     let done = event.entity.data.get(MOV_SLOT_DONE).copied().unwrap_or(0) as i64;
     let dest = [
@@ -2255,17 +2352,19 @@ fn mover_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     ];
 
     if arrived(done, total) {
-        // `MoverTileEntity.arriveAtDestination`: the card goes into the
-        // destination's slot 0, the source's card and both ends' pending move
-        // are cleared. The card is a flag in the saved slots here.
-        let dest_slots = mover_data(host, dest).unwrap_or_default();
-        let dest_flags = dest_slots.get(MOV_SLOT_FLAGS).copied().unwrap_or(0);
-        let (source_flags, dest_flags) = arrival_flags(flags, dest_flags);
-        let mut written = dest_slots;
+        // `MoverTileEntity.arriveAtDestination`: the card (with its vehicle)
+        // goes into the destination's slot 0, the source's card, pending move
+        // and grabbed map are cleared.
+        let mut source_slots = event.entity.data.clone();
+        let mut written = mover_data(host, dest).unwrap_or_default();
         written.resize(MOV_SLOT_COUNT, 0);
+        let (source_flags, dest_flags) = arrival_flags(flags, written[MOV_SLOT_FLAGS]);
         written[MOV_SLOT_FLAGS] = dest_flags;
         written[MOV_SLOT_DELIVERED] = written[MOV_SLOT_DELIVERED].saturating_add(1);
+        transfer_vehicle(&mut source_slots, &mut written);
+        set_grabbed(&mut source_slots, &[]);
         write_mover_data(host, dest, written);
+        event.entity.data = source_slots;
         event.entity.data[MOV_SLOT_FLAGS] = source_flags;
         event.entity.data[MOV_SLOT_DONE] = total as i32;
         *event.reply = mod_api::BlockEntityTickReply::Changed;
@@ -2275,18 +2374,37 @@ fn mover_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let here = moving_position(at, dest, done, total);
-    let cell = [
-        here[0].round() as i32,
-        here[1].round() as i32,
-        here[2].round() as i32,
-    ];
-    let (min, max) = grab_volume(cell);
-    let Some(entities) = level.entities_in(host, min, max) else {
-        return;
-    };
+    // The grab: once per move, at the source mover, over the card's AABB. The
+    // jar keys its `grabbedEntities` map by numeric entity id; `EntityRef::uuid`
+    // (API 373) returns the saved UUID or mints one for an entity that has none
+    // yet, which the residency table indexes so `level.entity_by_uuid` resolves
+    // it on every later tick. `known_uuid` returned None for freshly summoned
+    // mobs, so the whole map was empty and nothing moved.
+    if flags & MOVER_GRABBED == 0 {
+        let cells = vehicle_cells(&event.entity.data);
+        let mut grabbed = Vec::new();
+        if let Some((min, max)) = grab_aabb(&cells, at)
+            && let Some(entities) = level.entities_in(host, min, max)
+        {
+            let mut candidates = Vec::new();
+            for entity in entities {
+                if let (Some(uuid), Some(bounds)) = (entity.uuid(host), entity.bounding_box(host)) {
+                    candidates.push((bounds, uuid));
+                }
+            }
+            grabbed = grab_in_aabb(&cells, at, &candidates);
+        }
+        set_grabbed(&mut event.entity.data, &grabbed);
+        event.entity.data[MOV_SLOT_FLAGS] = flags | MOVER_GRABBED;
+    }
     let delta = step_delta(at, dest, total);
-    for entity in entities {
+    for uuid in grabbed_ids(&event.entity.data) {
+        let Some(entity) = level.entity_by_uuid(host, EntityUuid(uuid)) else {
+            continue;
+        };
+        if entity.is_alive(host) != Some(true) {
+            continue;
+        }
         let Some(pos) = entity.position(host) else {
             continue;
         };
@@ -2340,6 +2458,7 @@ fn quarry_cell(
     nbt: &mut Compound,
     spent: &mut u64,
     filter_skipped: &mut u64,
+    factor: f32,
 ) -> QuarryCell {
     let Some(block_state) = level.block_state(host, cursor) else {
         return QuarryCell::Unreadable;
@@ -2387,15 +2506,19 @@ fn quarry_cell(
         QuarryStep::Skip(_) => return QuarryCell::Skip,
         QuarryStep::Harvest | QuarryStep::Void => {}
     }
-    // `CARD_VOID` costs builderRfPerOperation × voidShapeCardFactor; the other quarry types
-    // cost builderRfPerQuarry. Check before the drops are inserted so an unpowered cell never
-    // hands out an item while its block stays in place.
-    let base = if quarry.voids {
-        cell_cost(CellCharge::Void)
+    // `ShapeCardType.getRfNeeded()`: the plain quarry base for the six quarry types, times
+    // the card's silk (3.0) or fortune (2.0) factor; the void card keeps the port's slice-6
+    // base. `handleSingleBlock` then multiplies by the block's hardness factor
+    // (`(int)((hardness + 1) × 2)`; a fluid block is 1.0) and the infusion factor.
+    // Check before the drops are inserted so an unpowered cell never hands out an item
+    // while its block stays in place.
+    let base = quarry.base_cost();
+    let hardness = if runtime::is_fluid_block(&id) {
+        1.0
     } else {
-        cell_cost(CellCharge::Quarry)
+        facts.destroy_speed
     };
-    let cost = adjusted_cost(base, INFUSION_FACTOR);
+    let cost = runtime::hardened_cost(base, hardness, factor);
     if energy_of(nbt) < cost {
         return QuarryCell::NoPower;
     }
@@ -2406,7 +2529,7 @@ fn quarry_cell(
         }
         collected = true;
     }
-    let _ = spend(nbt, spent, base);
+    let _ = spend_cost(nbt, spent, cost);
     if !clear_or_replace(host, level, cursor, block_state, quarry.clearing, replace) {
         // The write was refused: put the FE back rather than charge for a cell that did not act.
         *spent = spent.saturating_sub(u64::from(cost));
@@ -2508,7 +2631,9 @@ fn fluid_cell(
         set_tank(nbt, held_fluid.as_deref(), held_amount);
         return FluidCell::Skipped;
     }
-    let _ = spend(nbt, spent, fluid_cost());
+    // `pumpBlock`/`placeLiquidBlock` charge `builderRfPerLiquid` directly: the jar applies no
+    // hardness or infusion multiplier there (getInfusedFactor has no call site in them).
+    let _ = spend_cost(nbt, spent, fluid_cost());
     if step == FluidStep::PumpIn {
         FluidCell::Pumped
     } else {
@@ -2688,6 +2813,7 @@ fn place(
     at: [i32; 3],
     nbt: &mut Compound,
     spent: &mut u64,
+    factor: f32,
 ) -> Placed {
     let Some(Material {
         handler,
@@ -2703,7 +2829,7 @@ fn place(
     };
     // The jar's `buildBlock` consumes RF after placing; wait before taking a block if the
     // buffer cannot pay, so an unpowered Builder never hands out material for free.
-    if energy_of(nbt) < adjusted_cost(cell_cost(CellCharge::Build), INFUSION_FACTOR) {
+    if energy_of(nbt) < adjusted_cost(cell_cost(CellCharge::Build), factor) {
         return Placed::NoPower;
     }
     let taken = host
@@ -2711,6 +2837,22 @@ fn place(
         .unwrap_or(0);
     if taken != 1 {
         return Placed::NoMaterial;
+    }
+    // A player-turn write first: a block's own `setPlacedBy` (a bed's head, a door's
+    // top) runs only in a player's turn, so the Builder asks the game through a fake
+    // actor and falls back to the direct write only when the game refuses.
+    match fake_place(host, level, builder, at, state) {
+        runtime::PlaceResult::Placed => {
+            let _ = spend(nbt, spent, cell_cost(CellCharge::Build), factor);
+            return Placed::Yes;
+        }
+        runtime::PlaceResult::Lost => {
+            let _ = host.transaction(|host, tx| {
+                Ok::<u32, ()>(handler.insert(host, tx, index, &resource, 1))
+            });
+            return Placed::Rejected;
+        }
+        runtime::PlaceResult::Fallback => {}
     }
     let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS;
     if !level.set_block(host, at, state, flags).unwrap_or(false) {
@@ -2720,9 +2862,9 @@ fn place(
             .transaction(|host, tx| Ok::<u32, ()>(handler.insert(host, tx, index, &resource, 1)));
         return Placed::Rejected;
     }
-    // Upstream places through a fake player and plays the block's place sound
-    // unless the Builder is silent; there is no fake player here, so the sound
-    // is the part worth keeping.
+    // The fallback path: the fake placement above took nothing, so the default
+    // state is written directly and the block's place sound is played here
+    // (upstream's fake-player `BlockItem.place` plays it itself).
     if let Some(sound) = host.block_states().sound(state) {
         level.play_sound(
             host,
@@ -2737,8 +2879,33 @@ fn place(
             sound.pitch,
         );
     }
-    let _ = spend(nbt, spent, cell_cost(CellCharge::Build));
+    let _ = spend(nbt, spent, cell_cost(CellCharge::Build), factor);
     Placed::Yes
+}
+
+/// One block write in a player's turn through a fake actor (`ServerHost::fake_player` +
+/// `PlayerRef::place_block`): the pin's `level.set_block` with a placement's flags, then
+/// the block's own `setPlacedBy` with the actor as the placer, so a block whose
+/// placement writes a companion cell gets it (a bed's head, a door's top). The state is
+/// the block's default; the companion goes where that state's own facing names.
+fn fake_place(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    builder: [i32; 3],
+    at: [i32; 3],
+    state: BlockState,
+) -> runtime::PlaceResult {
+    let uuid = runtime::fake_actor_uuid(builder);
+    let Some(fake) = host.fake_player(level, uuid, runtime::FAKE_ACTOR_NAME) else {
+        return runtime::PlaceResult::Fallback;
+    };
+    let answer = match fake.place_block(&mut *host, level, at, state, true) {
+        Ok(()) => runtime::PlayerPlace::Written,
+        Err(PlayerWorldRefusal::Unchanged) => runtime::PlayerPlace::Unchanged,
+        Err(_) => runtime::PlayerPlace::Refused,
+    };
+    let _ = fake.remove_fake(&mut *host);
+    runtime::place_result(answer)
 }
 
 /// A block the Builder can place, with the handler it comes from.
@@ -3072,7 +3239,7 @@ pub(crate) fn on_render_level_stage(host: &dyn ClientHost, event: &mut RenderLev
     let mut lines = Vec::with_capacity(count * 4);
     for index in 0..count {
         let edges = runtime::hilight_box_edges(index, anchor);
-        for pair in edges.chunks_exact(2) {
+        for pair in edges.as_chunks::<2>().0 {
             lines.push(WorldLine::new(
                 pair[0],
                 pair[1],
@@ -3134,6 +3301,55 @@ impl ItemPart for ShapeCardItem {
             return None;
         };
         authorize(server, event).then_some(InteractionResult::Success)
+    }
+
+    /// A card in hand used in the air (or on a block that let the click through)
+    /// opens the card screen on the client; the server has no screen.
+    fn use_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut UseItemEvent<'_>,
+    ) -> Option<InteractionResult> {
+        on_card_use_item(host, event)
+    }
+}
+
+/// The Builder block's item Part: its placed block keeps the item's infused level.
+struct BuilderItem;
+
+#[mod_api::horizon_part]
+impl ItemPart for BuilderItem {
+    /// A placed Builder is seeded with the item's infused level
+    /// (`DefaultInfusable.applyImplicitComponents` → `DefaultInfusable.load`), so an item
+    /// infused by an infuser (or a command) keeps its cost and speed factor in the block.
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let level = infused_level(event.stack);
+        if level == 0 {
+            return;
+        }
+        let Some(level_ref) = host.level(host.dimension()) else {
+            return;
+        };
+        let Some(entity) = host.block_entity(level_ref, event.pos) else {
+            return;
+        };
+        let Some(mut data) = entity.data(&*host) else {
+            return;
+        };
+        data.insert(key!(K_INFUSED), Tag::Int(level));
+        let _ = entity.replace_data(&mut *host, data);
+    }
+}
+
+/// The `rftoolsbase:infused` component (the sibling port's form of `mcjtylib:infusable`), 0
+/// when the stack has none, clamped to the jar's cap.
+fn infused_level(stack: &ItemStack) -> i32 {
+    match stack
+        .components()
+        .and_then(|patch| patch.as_nbt().get(&"rftoolsbase:infused".into()))
+    {
+        Some(Tag::Int(level)) => (*level).clamp(0, runtime::MAX_INFUSE),
+        _ => 0,
     }
 }
 
@@ -3382,6 +3598,11 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsbuilder movercard <pos:block_pos> <mode:word>",
     ));
+    // The vehicle the card carries (the jar's VehicleBuilder GUI stores it):
+    // cell offsets relative to the mover, in triples.
+    event.commands.push(Command::new(
+        "rftoolsbuilder movervehicle <pos:block_pos> <cells:text>",
+    ));
     event
         .commands
         .push(Command::new("rftoolsbuilder moverstatus <pos:block_pos>"));
@@ -3430,6 +3651,16 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event
         .commands
         .push(Command::new("rftoolsbuilder chamberstatus <pos:block_pos>"));
+    // The chamber's entity mode (the jar's Builder flag `entityMode`, default off):
+    // the pass runs from the controller, so the flag is saved there.
+    event.commands.push(Command::new(
+        "rftoolsbuilder chamberentity <pos:block_pos> [mode:word]",
+    ));
+    // The chamber's support mode (the jar's Builder flag `supportMode`, default
+    // off): the pass runs from the controller, so the flag is saved there.
+    event.commands.push(Command::new(
+        "rftoolsbuilder chambersupport <pos:block_pos> [mode:word]",
+    ));
 
     // The scanner module (slice 18). The jar loads its slots by hand and its
     // GUI buttons; this package names the slot operations by command, as the
@@ -3466,6 +3697,12 @@ pub(crate) fn on_register_commands(event: &mut RegisterCommandsEvent<'_>) {
     event.commands.push(Command::new(
         "rftoolsbuilder projectorstatus <pos:block_pos>",
     ));
+    // The MapColor readout: a block state's map colour id, its decoded RGBA
+    // and the jar's clamped plane tint. `text` (greedy) keeps the state's
+    // colons and properties parseable without quoting.
+    event
+        .commands
+        .push(Command::new("rftoolsbuilder rgb <state:text>"));
 }
 
 /// The permission level of a command's source: a player's level, or `None` for
@@ -3628,6 +3865,11 @@ pub(crate) fn on_run_mod_command(
             feedback(host, &line);
             Flow::Cancel
         }
+        "movervehicle" => {
+            let line = mover_vehicle(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
         "moverstatus" => {
             let line = mover_status(host, event);
             feedback(host, &line);
@@ -3723,6 +3965,30 @@ pub(crate) fn on_run_mod_command(
             feedback(host, &line);
             Flow::Cancel
         }
+        "chamberentity" => {
+            let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+                feedback(
+                    host,
+                    "usage: /rftoolsbuilder chamberentity <x> <y> <z> [on|off]",
+                );
+                return Flow::Cancel;
+            };
+            let line = chamber_flag_command(host, *pos, event, ENTITY_MODE_FLAG);
+            feedback(host, &line);
+            Flow::Cancel
+        }
+        "chambersupport" => {
+            let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+                feedback(
+                    host,
+                    "usage: /rftoolsbuilder chambersupport <x> <y> <z> [on|off]",
+                );
+                return Flow::Cancel;
+            };
+            let line = chamber_flag_command(host, *pos, event, SUPPORT_MODE_FLAG);
+            feedback(host, &line);
+            Flow::Cancel
+        }
         "scanner" => {
             let line = scanner_command(host, event);
             feedback(host, &line);
@@ -3780,6 +4046,11 @@ pub(crate) fn on_run_mod_command(
             feedback(host, &line);
             Flow::Cancel
         }
+        "rgb" => {
+            let line = rgb_command(host, event);
+            feedback(host, &line);
+            Flow::Cancel
+        }
         _ => Flow::Continue,
     }
 }
@@ -3803,17 +4074,117 @@ fn is_chamber_controller(host: &dyn Host, pos: [i32; 3]) -> bool {
     is_of(host, pos, chamber_key())
 }
 
-/// The jar's `SupportStatus.STATUS_*` for one cell: an air cell is `ok`, an
-/// ordinary block is `warn` (the operation overwrites it) and a machine this
-/// package owns is `error` (a chamber must not copy its own controller).
+/// The jar's `isMovable` status for one cell: this package's chamber controller
+/// is `error` (a chamber must not move its own controller) and anything else is
+/// `ok`, the jar's default classification.
 fn chamber_support(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> SupportStatus {
+    runtime::chamber_cell_support(level.block(host, pos) == Some(chamber_key()))
+}
+
+/// The worst `isMovable` status over one 3x3x3 volume.
+fn chamber_volume_support(host: &dyn Host, level: LevelRef, base: [i32; 3]) -> SupportStatus {
+    let mut worst = SupportStatus::Ok;
+    for dx in 0..CHAMBER_SIDE {
+        for dy in 0..CHAMBER_SIDE {
+            for dz in 0..CHAMBER_SIDE {
+                let pos = [base[0] + dx, base[1] + dy, base[2] + dz];
+                worst = SupportStatus::max(worst, chamber_support(host, level, pos));
+            }
+        }
+    }
+    worst
+}
+
+/// Whether a chamber cell holds nothing for the pass: air, or a support marker
+/// (the jar's `isEmpty` counts the support block as empty).
+fn chamber_cell_empty(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> bool {
     let block = level.block(host, pos);
-    if block == Some(chamber_key()) {
-        SupportStatus::Error
-    } else if block == host.block_key("minecraft:air") {
-        SupportStatus::Ok
+    block == host.block_key("minecraft:air") || block == Some(support_key())
+}
+
+/// The marker a pass leaves for one cell pair (`makeSupportBlocks`): the empty
+/// end and the worse `isMovable` status. Copy's markers are always `ok` - the
+/// jar computes the status only outside Copy.
+fn chamber_marker(
+    host: &dyn Host,
+    level: LevelRef,
+    src: [i32; 3],
+    dst: [i32; 3],
+    mode: ChamberMode,
+) -> Option<([i32; 3], SupportStatus)> {
+    let (src_empty, dst_empty) = (
+        chamber_cell_empty(host, level, src),
+        chamber_cell_empty(host, level, dst),
+    );
+    let (src_status, dst_status) = if mode == ChamberMode::Copy {
+        (SupportStatus::Ok, SupportStatus::Ok)
     } else {
-        SupportStatus::Warn
+        (
+            chamber_support(host, level, src),
+            chamber_support(host, level, dst),
+        )
+    };
+    let marker = runtime::chamber_support_marker(src_empty, dst_empty, src_status, dst_status)?;
+    let pos = match marker.end {
+        runtime::MarkerEnd::Source => src,
+        runtime::MarkerEnd::Destination => dst,
+    };
+    Some((pos, marker.status))
+}
+
+/// Place a pass's support markers: every decision is read from the world before
+/// any marker is written, so one marker never changes another's status, and a
+/// marker goes only into an air cell (the jar's `isEmptyBlock` guard).
+fn place_support_markers(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    source: [i32; 3],
+    offset: [i32; 3],
+    mode: ChamberMode,
+) {
+    let mut planned: Vec<([i32; 3], SupportStatus)> = Vec::new();
+    for dx in 0..CHAMBER_SIDE {
+        for dy in 0..CHAMBER_SIDE {
+            for dz in 0..CHAMBER_SIDE {
+                let src = [source[0] + dx, source[1] + dy, source[2] + dz];
+                if let Some(marker) =
+                    chamber_marker(&*host, level, src, source_to_dest(src, offset), mode)
+                {
+                    planned.push(marker);
+                }
+            }
+        }
+    }
+    let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS;
+    let air = host.block_key("minecraft:air");
+    for (pos, status) in planned {
+        if level.block(&*host, pos) != air {
+            continue;
+        }
+        let name = format!("{}[status={}]", SUPPORT_BLOCK, status.serialized());
+        let Some(state) = host.block_state_id(&name) else {
+            continue;
+        };
+        let _ = level.set_block(host, pos, state, flags);
+    }
+}
+
+/// Clear support markers from one 3x3x3 volume (the jar's `clearSupportBlocks`).
+fn clear_support_volume(host: &mut dyn ServerHost, level: LevelRef, base: [i32; 3]) {
+    let support = support_key();
+    let Some(air) = host.block_state_id("minecraft:air") else {
+        return;
+    };
+    let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS;
+    for dx in 0..CHAMBER_SIDE {
+        for dy in 0..CHAMBER_SIDE {
+            for dz in 0..CHAMBER_SIDE {
+                let pos = [base[0] + dx, base[1] + dy, base[2] + dz];
+                if level.block(&*host, pos) == Some(support) {
+                    let _ = level.set_block(host, pos, air, flags);
+                }
+            }
+        }
     }
 }
 
@@ -3827,12 +4198,185 @@ struct ChamberCell {
     dst_data: Option<Compound>,
 }
 
+/// One cell the controller collected: where it was, the canonical block state
+/// string `/setblock` parses back, and a machine's saved compound.
+struct StoredCell {
+    pos: [i32; 3],
+    state: String,
+    data: Option<Compound>,
+}
+
+/// Read the controller's collected-cells repository; an empty list when it has
+/// none, and a malformed entry is skipped rather than guessed.
+fn read_chamber_store(nbt: &Compound) -> Vec<StoredCell> {
+    let Some(Tag::List(entries)) = nbt.get(&key!(K_CHAMBER_STORE)) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let Tag::Compound(entry) = entry else {
+                return None;
+            };
+            let number = |key: &str| match entry.get(&key!(key)) {
+                Some(Tag::Int(value)) => Some(*value),
+                _ => None,
+            };
+            let state = match entry.get(&key!(K_STORE_STATE)) {
+                Some(Tag::String(text)) => text.to_string_lossy(),
+                _ => return None,
+            };
+            let data = match entry.get(&key!(K_STORE_DATA)) {
+                Some(Tag::Compound(data)) => Some(data.clone()),
+                _ => None,
+            };
+            Some(StoredCell {
+                pos: [number(K_STORE_X)?, number(K_STORE_Y)?, number(K_STORE_Z)?],
+                state,
+                data,
+            })
+        })
+        .collect()
+}
+
+/// Write the repository into the controller's saved compound (or remove it for
+/// an empty store, which is what a completed Back leaves).
+fn write_chamber_store(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    at: [i32; 3],
+    cells: &[StoredCell],
+) {
+    let Some(entity) = host.block_entity(level, at) else {
+        return;
+    };
+    let mut data = entity.data(host).unwrap_or_default();
+    if cells.is_empty() {
+        data.remove(&key!(K_CHAMBER_STORE));
+    } else {
+        let entries = cells
+            .iter()
+            .map(|cell| {
+                let mut entry = Compound::new();
+                entry.insert(key!(K_STORE_X), Tag::Int(cell.pos[0]));
+                entry.insert(key!(K_STORE_Y), Tag::Int(cell.pos[1]));
+                entry.insert(key!(K_STORE_Z), Tag::Int(cell.pos[2]));
+                entry.insert(key!(K_STORE_STATE), Tag::String(cell.state.as_str().into()));
+                if let Some(saved) = &cell.data {
+                    entry.insert(key!(K_STORE_DATA), Tag::Compound(saved.clone()));
+                }
+                Tag::Compound(entry)
+            })
+            .collect();
+        data.insert(key!(K_CHAMBER_STORE), Tag::List(entries));
+    }
+    let _ = entity.replace_data(host, data);
+}
+
+/// Every non-air cell of the source volume, in the pass's own walk order.
+fn store_cells(host: &mut dyn ServerHost, level: LevelRef, source: [i32; 3]) -> Vec<StoredCell> {
+    let air = host.block_key("minecraft:air");
+    let mut stored = Vec::new();
+    for dx in 0..CHAMBER_SIDE {
+        for dy in 0..CHAMBER_SIDE {
+            for dz in 0..CHAMBER_SIDE {
+                let pos = [source[0] + dx, source[1] + dy, source[2] + dz];
+                let Some(state) = level.block_state(host, pos) else {
+                    continue;
+                };
+                if Some(state.block()) == air {
+                    continue;
+                }
+                let Some(name) = host.block_state_string(state) else {
+                    continue;
+                };
+                let data = host.block_entity(level, pos).and_then(|e| e.data(host));
+                stored.push(StoredCell {
+                    pos,
+                    state: name,
+                    data,
+                });
+            }
+        }
+    }
+    stored
+}
+
+/// Write stored cells back: the parsed state first, then the machine's compound.
+fn restore_cells(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    stored: Vec<StoredCell>,
+    flags: BlockUpdateFlags,
+) -> u32 {
+    let mut restored = 0;
+    for cell in stored {
+        let Some(state) = host.block_state_id(&cell.state) else {
+            continue;
+        };
+        if level
+            .set_block(host, cell.pos, state, flags)
+            .unwrap_or(false)
+        {
+            if let (Some(data), Some(entity)) = (cell.data, host.block_entity(level, cell.pos)) {
+                let _ = entity.replace_data(host, data);
+            }
+            restored += 1;
+        }
+    }
+    restored
+}
+
+/// The entities standing in one chamber volume with their positions, read before
+/// any is moved.
+fn volume_entities(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    base: [i32; 3],
+) -> Vec<(mod_api::EntityRef, [f64; 3])> {
+    let min = [base[0] as f64, base[1] as f64, base[2] as f64];
+    let max = [
+        (base[0] + CHAMBER_SIDE) as f64,
+        (base[1] + CHAMBER_SIDE) as f64,
+        (base[2] + CHAMBER_SIDE) as f64,
+    ];
+    let mut found = Vec::new();
+    for entity in level.entities_in(host, min, max).unwrap_or_default() {
+        if let Some(pos) = entity.position(host) {
+            found.push((entity, pos));
+        }
+    }
+    found
+}
+
+/// Teleport entities by the chamber's offset; returns how many moved.
+fn teleport_entities(
+    host: &mut dyn ServerHost,
+    entities: &[(mod_api::EntityRef, [f64; 3])],
+    offset: [i32; 3],
+) -> u32 {
+    let mut moved = 0;
+    for &(entity, pos) in entities {
+        let target = [
+            pos[0] + f64::from(offset[0]),
+            pos[1] + f64::from(offset[1]),
+            pos[2] + f64::from(offset[2]),
+        ];
+        if entity.teleport_to(host, target, None) {
+            moved += 1;
+        }
+    }
+    moved
+}
+
 /// The space chamber's volume operation. The jar walks the card's box in the
 /// Builder's tick; this package applies a 3×3×3 pass from the controller's
 /// command (a recorded simplification). Every cell's block **state** and its
 /// block entity's **saved compound** are copied — `BlockEntityRef::data` →
 /// `replace_data`, the gate proved at this pin — and Move/Swap carry the
-/// entities in the volume with `entities_in` + `teleport_to`.
+/// entities in the volume with `entities_in` + `teleport_to`. Collect stores
+/// the volume in the controller's saved repository and clears it; Back writes
+/// that repository back into its recorded positions.
 fn chamber_run(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
     let Some(CommandArgumentValue::BlockPos(controller)) = event.command.argument("controller")
     else {
@@ -3849,12 +4393,11 @@ fn chamber_run(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Str
     };
     let (controller, source, dest) = (*controller, *source, *dest);
     let Some(mode) = ChamberMode::parse(word) else {
-        return "usage: /rftoolsbuilder chamber <controller> <source> <dest> copy|move|swap"
+        return "usage: /rftoolsbuilder chamber <controller> <source> <dest> \
+                copy|move|swap|back|collect"
             .to_owned();
     };
-    let Some(plan) = chamber_plan(mode) else {
-        return format!("{} mode is not carried", mode.name());
-    };
+    let plan = chamber_plan(mode);
     if !is_chamber_controller(host, controller) {
         return "not a space chamber controller".to_owned();
     }
@@ -3866,11 +4409,67 @@ fn chamber_run(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Str
         dest[1] - source[1],
         dest[2] - source[2],
     ];
-    let cost = chamber_cost(INFUSION_FACTOR).saturating_mul(CHAMBER_CELLS);
-    let held = host
+    // The jar's `copyBlock` reads the executing machine's `DefaultInfusable`; this
+    // port runs the operation from the controller's command and pays its buffer
+    // (slice 12's recorded simplification), so the controller's saved `infusable`
+    // int is the executor stand-in the factor is read from.
+    let saved = host
         .block_entity(level, controller)
-        .and_then(|entity| entity.data(host))
-        .map_or(0, |saved| energy_of(&saved));
+        .and_then(|entity| entity.data(host));
+    let infused = saved.as_ref().map_or(0, infused_of);
+    let cost = chamber_cost(infusion_factor(infused)).saturating_mul(CHAMBER_CELLS);
+    let held = saved.as_ref().map_or(0, energy_of);
+    let entity_mode = saved.as_ref().is_some_and(chamber_entity_mode_of);
+    // Back restores what Collect stored: with an empty repository it changes
+    // nothing and pays nothing (the control run asserts both).
+    if plan.restore
+        && saved
+            .as_ref()
+            .is_none_or(|data| read_chamber_store(data).is_empty())
+    {
+        let energy = saved.as_ref().map_or(0, energy_of);
+        write_chamber_status(host, level, controller, mode, offset, 0, energy);
+        return chamber_line(&ChamberStatus {
+            at: controller,
+            mode,
+            cells: CHAMBER_CELLS,
+            offset,
+            energy,
+            acted: 0,
+            infused,
+        });
+    }
+    // The jar's support mode (`BuilderData.Flags.supportMode`, default off): on,
+    // a pass leaves a marker in each empty end it plans to fill or empty, with the
+    // worse `isMovable` status of the pair (`makeSupportBlocks`, before the
+    // operation, so a refused pass leaves its plan visible); off, the markers in
+    // the volumes it works are cleared (`clearSupportBlocks`, which the jar runs
+    // at the flag change and this package at the next pass).
+    let support_mode = saved.as_ref().is_some_and(chamber_support_mode_of);
+    if matches!(
+        mode,
+        ChamberMode::Copy | ChamberMode::Move | ChamberMode::Swap
+    ) {
+        if support_mode {
+            place_support_markers(host, level, source, offset, mode);
+        } else {
+            clear_support_volume(host, level, source);
+            clear_support_volume(host, level, dest);
+        }
+    }
+    // `isMovable`: a cell holding this package's chamber controller is the jar's
+    // STATUS_ERROR, and the volumes are scanned before the buffer is touched, so a
+    // refusal changes nothing (the jar checks a cell before it pays for it).
+    let mut support = chamber_volume_support(host, level, source);
+    if matches!(
+        mode,
+        ChamberMode::Copy | ChamberMode::Move | ChamberMode::Swap
+    ) {
+        support = support.max(chamber_volume_support(host, level, dest));
+    }
+    if support == SupportStatus::Error {
+        return "the chamber contains an unmovable machine".to_owned();
+    }
     if held < cost {
         return format!("space chamber needs {cost} FE, has {held} FE");
     }
@@ -3889,10 +4488,6 @@ fn chamber_run(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Str
     let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS;
     let air = host.block_state_id("minecraft:air");
     let air_block = host.block_key("minecraft:air");
-    let support = chamber_support(host, level, source).max(chamber_support(host, level, dest));
-    if support == SupportStatus::Error {
-        return "the chamber contains an unmovable machine".to_owned();
-    }
     let cells: Vec<([i32; 3], [i32; 3])> = (0..CHAMBER_SIDE)
         .flat_map(|dx| {
             (0..CHAMBER_SIDE).flat_map(move |dy| {
@@ -3903,79 +4498,89 @@ fn chamber_run(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Str
             })
         })
         .collect();
-    // Read both ends before writing either, so Swap cannot observe its own writes.
-    let snapshot: Vec<ChamberCell> = cells
-        .iter()
-        .map(|&(src, dst)| ChamberCell {
-            src,
-            dst,
-            src_state: level.block_state(host, src),
-            dst_state: level.block_state(host, dst),
-            src_data: host.block_entity(level, src).and_then(|e| e.data(host)),
-            dst_data: host.block_entity(level, dst).and_then(|e| e.data(host)),
-        })
-        .collect();
-    let mut acted = 0u32;
-    for cell in snapshot {
-        // The jar's `copyBlock` returns at an empty source cell; only the cells
-        // that hold a block are copied (a 3×3 floor is nine acted cells).
-        if !plan.swap && level.block(host, cell.src) == air_block {
-            continue;
-        }
-        if let Some(state) = cell.src_state
-            && level
-                .set_block(host, cell.dst, state, flags)
-                .unwrap_or(false)
-        {
-            if let (Some(data), Some(entity)) = (cell.src_data, host.block_entity(level, cell.dst))
-            {
-                let _ = entity.replace_data(host, data);
+    let acted = if plan.store {
+        // Collect: keep every non-air source cell, then clear the volume. The
+        // store lives in the controller's saved compound, so it survives a reload.
+        let stored = store_cells(host, level, source);
+        write_chamber_store(host, level, controller, &stored);
+        if let Some(state) = air {
+            for cell in &stored {
+                let _ = level.set_block(host, cell.pos, state, flags);
             }
-            acted += 1;
         }
-        if plan.swap {
-            if let Some(state) = cell.dst_state
+        stored.len() as u32
+    } else if plan.restore {
+        // Back: write the repository into its own recorded positions, once.
+        let stored = saved.as_ref().map(read_chamber_store).unwrap_or_default();
+        let restored = restore_cells(host, level, stored, flags);
+        write_chamber_store(host, level, controller, &[]);
+        restored
+    } else {
+        // The jar's entity call precedes its block write and runs only under the
+        // saved entity mode. Both volumes' entities are read before any is moved,
+        // so a swap cannot chase its own teleports (the jar reads both lists first).
+        let entity_move = runtime::chamber_entity_move(mode, entity_mode);
+        if entity_move != runtime::EntityMove::None {
+            let source_entities = volume_entities(host, level, source);
+            let dest_entities = if entity_move == runtime::EntityMove::Swap {
+                volume_entities(host, level, dest)
+            } else {
+                Vec::new()
+            };
+            teleport_entities(host, &source_entities, offset);
+            teleport_entities(host, &dest_entities, [-offset[0], -offset[1], -offset[2]]);
+        }
+        // Read both ends before writing either, so Swap cannot observe its own writes.
+        let snapshot: Vec<ChamberCell> = cells
+            .iter()
+            .map(|&(src, dst)| ChamberCell {
+                src,
+                dst,
+                src_state: level.block_state(host, src),
+                dst_state: level.block_state(host, dst),
+                src_data: host.block_entity(level, src).and_then(|e| e.data(host)),
+                dst_data: host.block_entity(level, dst).and_then(|e| e.data(host)),
+            })
+            .collect();
+        let mut acted = 0u32;
+        for cell in snapshot {
+            // The jar's `copyBlock` returns at an empty source cell; only the cells
+            // that hold a block are copied (a 3×3 floor is nine acted cells). A
+            // support marker is empty to the pass (`isEmpty` counts it as such).
+            let src_block = level.block(host, cell.src);
+            if !plan.swap && (src_block == air_block || src_block == Some(support_key())) {
+                continue;
+            }
+            if let Some(state) = cell.src_state
                 && level
-                    .set_block(host, cell.src, state, flags)
+                    .set_block(host, cell.dst, state, flags)
                     .unwrap_or(false)
-                && let (Some(data), Some(entity)) =
-                    (cell.dst_data, host.block_entity(level, cell.src))
             {
-                let _ = entity.replace_data(host, data);
-            }
-        } else if plan.clear_source
-            && let Some(state) = air
-        {
-            let _ = level.set_block(host, cell.src, state, flags);
-        }
-    }
-    if plan.move_entities {
-        let min = [
-            source[0] as f64 - 1.0,
-            source[1] as f64,
-            source[2] as f64 - 1.0,
-        ];
-        let max = [
-            (source[0] + CHAMBER_SIDE) as f64 + 1.0,
-            (source[1] + CHAMBER_SIDE) as f64 + 1.0,
-            (source[2] + CHAMBER_SIDE) as f64 + 1.0,
-        ];
-        if let Some(entities) = level.entities_in(host, min, max) {
-            for entity in entities {
-                if let Some(pos) = entity.position(host) {
-                    let _ = entity.teleport_to(
-                        host,
-                        [
-                            pos[0] + offset[0] as f64,
-                            pos[1] + offset[1] as f64,
-                            pos[2] + offset[2] as f64,
-                        ],
-                        None,
-                    );
+                if let (Some(data), Some(entity)) =
+                    (cell.src_data, host.block_entity(level, cell.dst))
+                {
+                    let _ = entity.replace_data(host, data);
                 }
+                acted += 1;
+            }
+            if plan.swap {
+                if let Some(state) = cell.dst_state
+                    && level
+                        .set_block(host, cell.src, state, flags)
+                        .unwrap_or(false)
+                    && let (Some(data), Some(entity)) =
+                        (cell.dst_data, host.block_entity(level, cell.src))
+                {
+                    let _ = entity.replace_data(host, data);
+                }
+            } else if plan.clear_source
+                && let Some(state) = air
+            {
+                let _ = level.set_block(host, cell.src, state, flags);
             }
         }
-    }
+        acted
+    };
     let energy = host
         .block_entity(level, controller)
         .and_then(|entity| entity.data(host))
@@ -3988,6 +4593,7 @@ fn chamber_run(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Str
         offset,
         energy,
         acted,
+        infused,
     })
 }
 
@@ -4093,7 +4699,81 @@ fn chamber_status(host: &mut dyn ServerHost, at: [i32; 3]) -> String {
         ],
         energy: energy_of(&saved),
         acted: number(K_CHAMBER_ACTED) as u32,
+        infused: infused_of(&saved),
     })
+}
+
+/// One boolean flag the chamber pass reads from the controller's compound: the
+/// word its reply prints, its saved key, the parser of its word and its usage.
+#[derive(Clone, Copy)]
+struct ChamberFlag {
+    label: &'static str,
+    saved: &'static str,
+    parse: fn(&str) -> Option<bool>,
+    usage: &'static str,
+}
+
+/// The jar's `BuilderData.Flags.entityMode` (default off).
+const ENTITY_MODE_FLAG: ChamberFlag = ChamberFlag {
+    label: "entity mode",
+    saved: K_CHAMBER_ENTITY_MODE,
+    parse: runtime::parse_entity_mode,
+    usage: "usage: /rftoolsbuilder chamberentity <x> <y> <z> [on|off]",
+};
+
+/// The jar's `BuilderData.Flags.supportMode` (default off).
+const SUPPORT_MODE_FLAG: ChamberFlag = ChamberFlag {
+    label: "support mode",
+    saved: K_CHAMBER_SUPPORT_MODE,
+    parse: runtime::parse_support_mode,
+    usage: "usage: /rftoolsbuilder chambersupport <x> <y> <z> [on|off]",
+};
+
+/// `/rftoolsbuilder chamberentity|chambersupport <pos> [on|off]`: read or write
+/// one flag the chamber pass consults. The jar keeps both in the executing
+/// Builder's `BuilderData.Flags`; this port runs the pass from the controller and
+/// saves them there (slice 40's executor stand-in).
+fn chamber_flag_command(
+    host: &mut dyn ServerHost,
+    pos: [i32; 3],
+    event: &RunModCommandEvent<'_>,
+    flag: ChamberFlag,
+) -> String {
+    if !is_chamber_controller(host, pos) {
+        return "not a space chamber controller".to_owned();
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        return "no level for the space chamber controller".to_owned();
+    };
+    let Some(entity) = host.block_entity(level, pos) else {
+        return "the controller has no saved data".to_owned();
+    };
+    let mut data = entity.data(host).unwrap_or_default();
+    let current = chamber_flag_of(&data, flag.saved);
+    let mut wanted = None;
+    if let Some(CommandArgumentValue::String(word)) = event.command.argument("mode") {
+        let Some(value) = (flag.parse)(word) else {
+            return flag.usage.to_owned();
+        };
+        wanted = Some(value);
+    }
+    let value = wanted.unwrap_or(current);
+    if let Some(value) = wanted {
+        if value {
+            data.insert(key!(flag.saved), Tag::Byte(1));
+        } else {
+            data.remove(&key!(flag.saved));
+        }
+        let _ = entity.replace_data(host, data);
+    }
+    format!(
+        "Space Chamber Controller at {} {} {}: {} {}",
+        pos[0],
+        pos[1],
+        pos[2],
+        flag.label,
+        if value { "on" } else { "off" }
+    )
 }
 
 /// The controller's `CMD_MOVE` body: check the FE per move, that the source
@@ -4120,11 +4800,14 @@ fn move_between(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> St
     let Some(level) = host.level(host.dimension()) else {
         return "no level for the mover".to_owned();
     };
-    let stored = host
+    let saved = host
         .block_entity(level, controller)
-        .and_then(|entity| entity.data(host))
-        .map_or(0, |saved| energy_of(&saved));
-    let fee = power_per_move(INFUSION_FACTOR);
+        .and_then(|entity| entity.data(host));
+    let stored = saved.as_ref().map_or(0, energy_of);
+    // MoverControllerTileEntity reads its OWN DefaultInfusable (the saved int
+    // `infusable`) in getPowerPerMove: (int)(RF_PER_MOVE * (2 - factor) / 2).
+    let infused = saved.as_ref().map_or(0, infused_of);
+    let fee = power_per_move(infusion_factor(infused));
     if stored < fee {
         return format!("mover needs {fee} FE, has {stored} FE");
     }
@@ -4155,7 +4838,11 @@ fn move_between(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> St
     if spent < fee {
         return format!("mover needs {fee} FE, extracted {spent} FE");
     }
-    let mut slots = vec![0i32; MOV_SLOT_COUNT];
+    // The card keeps what it carries (its vehicle) across the move; the grabbed
+    // map starts empty and is filled by the mover's first moving tick.
+    let mut slots = mover_data(host, source).unwrap_or_default();
+    slots.resize(MOV_SLOT_COUNT, 0);
+    set_grabbed(&mut slots, &[]);
     slots[MOV_SLOT_FLAGS] = MOVER_HAS_CARD | MOVER_MOVING;
     slots[MOV_SLOT_TOTAL] = total as i32;
     slots[MOV_SLOT_DONE] = 0;
@@ -4189,6 +4876,8 @@ fn mover_card(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Stri
         }
         "none" => {
             slots[MOV_SLOT_FLAGS] &= !MOVER_HAS_CARD;
+            // The card carries its vehicle: no card, no vehicle.
+            set_vehicle(&mut slots, &[]);
             "vehicle card cleared"
         }
         _ => return "usage: /rftoolsbuilder movercard <pos> <load|none>".to_owned(),
@@ -4197,18 +4886,49 @@ fn mover_card(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Stri
     answer.to_owned()
 }
 
+/// Author the vehicle a mover's card carries (`VehicleBuilder` +
+/// `VehicleCard.storeVehicleInCard`): the cells are offsets from the mover, in
+/// triples, and the grab AABB is their box. A card with no cells grabs nothing
+/// (the jar's `VehicleData.DEFAULT` is an empty list, whose inverted AABB
+/// intersects no entity).
+fn mover_vehicle(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
+        return "usage: /rftoolsbuilder movervehicle <pos> <dx dy dz ...>".to_owned();
+    };
+    let Some(CommandArgumentValue::String(cells)) = event.command.argument("cells") else {
+        return "usage: /rftoolsbuilder movervehicle <pos> <dx dy dz ...>".to_owned();
+    };
+    if !is_mover(host, *pos) {
+        return "not a mover".to_owned();
+    }
+    let mut slots = mover_data(host, *pos).unwrap_or_default();
+    slots.resize(MOV_SLOT_COUNT, 0);
+    if slots[MOV_SLOT_FLAGS] & MOVER_HAS_CARD == 0 {
+        return "no vehicle card in the mover".to_owned();
+    }
+    match parse_vehicle_cells(cells) {
+        Ok(vehicle) => {
+            set_vehicle(&mut slots, &vehicle);
+            write_mover_data(host, *pos, slots);
+            format!("vehicle set: {} cell(s)", vehicle.len())
+        }
+        Err(error) => error,
+    }
+}
+
 /// The byte-stable mover readout, driven by the game's own saved slots.
 fn mover_status(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         return "usage: /rftoolsbuilder moverstatus <pos>".to_owned();
     };
     if is_controller(host, *pos) {
-        let level = host.level(host.dimension());
-        let energy = level
+        let saved = host
+            .level(host.dimension())
             .and_then(|level| host.block_entity(level, *pos))
-            .and_then(|entity| entity.data(host))
-            .map_or(0, |saved| energy_of(&saved));
-        return controller_line(*pos, energy);
+            .and_then(|entity| entity.data(host));
+        let energy = saved.as_ref().map_or(0, energy_of);
+        let infused = saved.as_ref().map_or(0, infused_of);
+        return controller_line(*pos, energy, infused);
     }
     if !is_mover(host, *pos) {
         return "not a mover".to_owned();
@@ -4227,6 +4947,8 @@ fn mover_status(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> St
         ],
         delivered: get(MOV_SLOT_DELIVERED),
         energy: 0,
+        vehicle: vehicle_cells(&slots).len(),
+        grabbed: grabbed_ids(&slots).len(),
     })
 }
 
@@ -4771,6 +5493,7 @@ fn energy_at(host: &dyn Host, pos: [i32; 3]) -> String {
         stored: energy_of(&saved),
         spent: state.energy_spent,
         filter_skipped: state.filter_skipped,
+        infused: infused_of(&saved),
     })
 }
 
@@ -4898,8 +5621,7 @@ fn shield_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) 
     let Some(entities) = level.entities_in(host, min, max) else {
         return;
     };
-    let cost = shield_spike_rf(mode, INFUSION_FACTOR, 1.0);
-    let damage = shield_spike_damage(1.0, INFUSION_FACTOR);
+    let (cost, damage) = shield_spike(infused_of(&event.entity.nbt), mode);
     let mut hits = event.entity.data.get(SH_SLOT_HITS).copied().unwrap_or(0) as u32;
     let mut changed = false;
     for entity in entities {
@@ -5078,6 +5800,7 @@ fn shield_status(host: &dyn Host, pos: [i32; 3]) -> String {
         energy: shield_energy_of(&saved),
         hits: get(SH_SLOT_HITS).max(0) as u32,
         last_damage: get(SH_SLOT_LAST_DAMAGE) as f32 / 10.0,
+        infused: infused_of(&saved),
     })
 }
 
@@ -5917,6 +6640,8 @@ struct ProjState {
     auto_rotate: bool,
     /// `sound`: the sound toggle (jar default true, contains-guarded load).
     sound: bool,
+    /// `renderBlockModels`: the render-models toggle (jar default false).
+    render_models: bool,
 }
 
 fn proj_state(nbt: &Compound) -> ProjState {
@@ -5942,6 +6667,9 @@ fn proj_state(nbt: &Compound) -> ProjState {
         // (`!contains("sound") || getBoolean("sound")`): only an explicit
         // off byte reads off — the `active` read shape above.
         sound: !matches!(nbt.get(&key!(K_PROJ_SOUND)), Some(Tag::Byte(0))),
+        // The jar defaults `renderBlockModels` off and reads it unguarded;
+        // an absent field is that default.
+        render_models: matches!(nbt.get(&key!(K_PROJ_RENDER_MODELS)), Some(Tag::Byte(1))),
     }
 }
 
@@ -5963,6 +6691,10 @@ fn put_proj_state(nbt: &mut Compound, state: &ProjState) {
         Tag::Byte(i8::from(state.auto_rotate)),
     );
     nbt.insert(key!(K_PROJ_SOUND), Tag::Byte(i8::from(state.sound)));
+    nbt.insert(
+        key!(K_PROJ_RENDER_MODELS),
+        Tag::Byte(i8::from(state.render_models)),
+    );
 }
 
 /// One projector tick (`tickServer`): the redstone operations are not carried
@@ -5989,6 +6721,7 @@ fn projector_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_
         grayscale: state.grayscale,
         auto_rotate: state.auto_rotate,
         sound: state.sound,
+        render_models: state.render_models,
     };
     let changed = stepped.offset != state.offset
         || stepped.scale != state.scale
@@ -6026,21 +6759,20 @@ fn projector_update_tag(nbt: &Compound) -> Compound {
 const PROJECTOR_PLANE_SPRITE: &str = "rftoolsbuilder:block/projector_plane";
 
 /// `ProjectorRenderer.render`: the held shape's cells drawn above the block.
-/// A scan card draws each volume cell's block model under the pose (the
-/// jar's `renderBlockModels` mode); a plain or composition card draws its
-/// plane cells (`runtime::projector_plane_cells`) as tinted cubes — the
-/// jar's coloured planes, whose colour for a palette value of 0 is
-/// `COL_DEFAULT` ([`runtime::projector_plane_tint`]), or its grayscale
-/// luminance when the projector's toggle is on (the jar's
-/// `renderPlaneImmediate` grayscale branch); a composition cell
-/// whose winning child carries a ghost block draws that block's model
-/// instead (slice 20), and scan volumes draw block models — neither is
-/// grayscaled, as in the jar's `renderBlockModels` path. Scanline is not
-/// carried (no additive-blend submit at this pin — slices 26/27); the sound
-/// toggle is carried as saved state + command only (the jar defines no
-/// playback consumer for it — slice 27 gate); the synced angle already
-/// carries auto-rotate's advance (the tick above), so the pose rotates as
-/// the jar's does.
+/// Every cell of every card kind draws its tinted plane by default (the
+/// jar's `renderBlockModels` off): a palette value of 0 is `COL_DEFAULT`
+/// ([`runtime::projector_plane_tint`]), a cell carrying a block wears that
+/// block's `MapColor` colour ([`runtime::projector_plane_tint_for`], read
+/// from the pin's `map_color` + `map_color_rgba`), and the projector's
+/// grayscale toggle greys either (the jar's `renderPlaneImmediate` branch).
+/// With the render-models toggle on (slice 28) each cell draws its block
+/// model instead — the cell's own block, else the dummy SUPPORT state every
+/// palette-0 cell decodes to upstream, and no grayscale, as in the jar's
+/// `renderBlockModels` path. Scanline is not carried (no additive-blend
+/// submit at this pin — slices 26/27); the sound toggle is carried as saved
+/// state and command only (the jar defines no playback consumer for it,
+/// slice 27 gate). The synced angle already carries auto-rotate's advance
+/// (the tick above), so the pose rotates as the jar's does.
 fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     if !matches!(
         event.entity.nbt.get(&key!(K_PROJ_PROJECTING)),
@@ -6065,72 +6797,86 @@ fn projector_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_
     // Full-bright light: the submit pose carries no light of its own here, and
     // unlit models read as a black cube (measured on the first screenshot).
     event.draw.set_light(0x00f0_00f0);
-    if data.card.shape == Shape::Scan {
-        for cell in data.volume.iter().take(PROJECTOR_MAX_DRAW_CELLS) {
-            let Some(key) = host.block_key(&cell.block) else {
-                continue;
-            };
-            event.draw.push();
-            event.draw.translate([
-                cell.relative[0] as f32,
-                cell.relative[1] as f32,
-                cell.relative[2] as f32,
-            ]);
-            let _ = event.draw.block(key, &[]);
-            event.draw.pop();
-        }
+    // One cell list for both paths: a scan card's volume cells (each carrying
+    // its scanned block id) and a plain/composition card's plane cells (each
+    // carrying its winning ghost block, if any).
+    let cells: Vec<runtime::ProjectorPlaneCell> = if data.card.shape == Shape::Scan {
+        data.volume
+            .iter()
+            .take(PROJECTOR_MAX_DRAW_CELLS)
+            .map(|cell| runtime::ProjectorPlaneCell {
+                relative: cell.relative,
+                block: Some(cell.block.clone()),
+            })
+            .collect()
     } else {
-        let face = CubeFace::new(PROJECTOR_PLANE_SPRITE);
-        let cells = projector_plane_cells(
+        projector_plane_cells(
             data.card,
             &data.children,
             &data.volume,
             PROJECTOR_MAX_DRAW_CELLS as u64,
-        );
-        for cell in cells {
-            if let Some(block) = &cell.block {
-                // A ghost (or scan) block this world no longer knows falls
-                // back to the default tint below: the jar's
-                // `Tools.getBlock(...) == null` leaves the child's state null,
-                // which the server allocates palette value 0.
-                if let Some(key) = host.block_key(block) {
-                    event.draw.push();
-                    event.draw.translate([
-                        cell.relative[0] as f32,
-                        cell.relative[1] as f32,
-                        cell.relative[2] as f32,
-                    ]);
-                    let _ = event.draw.block(key, &[]);
-                    event.draw.pop();
-                    continue;
-                }
+        )
+    };
+    // A block's MapColor as the jar's getColor reads it: the state's id,
+    // decoded at the base shade (`map_color_rgba` is the pin's id-to-RGB read).
+    let map_rgba = |block: Option<&str>| -> Option<[u8; 4]> {
+        let key = host.block_key(block?)?;
+        let state = host.block_state_default(key)?;
+        let id = host.block_states().map_color(state)?;
+        host.block_states()
+            .map_color_rgba(runtime::map_pixel(id, runtime::MAP_COLOUR_BASE_SHADE))
+    };
+    let face = CubeFace::new(PROJECTOR_PLANE_SPRITE);
+    for cell in cells {
+        // A ghost (or scan) block this world no longer knows leaves the
+        // child's state null, which the server allocates palette value 0
+        // (the jar's `Tools.getBlock(...) == null`): the cell then draws as a
+        // plain cell (COL_DEFAULT).
+        let ghost_key = cell.block.as_deref().and_then(|b| host.block_key(b));
+        if projector_cell_draw(state.render_models) == ProjectorCellDraw::Model {
+            // The cell's own block, else the dummy SUPPORT state a
+            // palette-0 cell decodes to upstream (`decodePlane`).
+            if let Some(key) = ghost_key.or_else(|| host.block_key(SUPPORT_BLOCK)) {
+                event.draw.push();
+                event.draw.translate([
+                    cell.relative[0] as f32,
+                    cell.relative[1] as f32,
+                    cell.relative[2] as f32,
+                ]);
+                let _ = event.draw.block(key, &[]);
+                event.draw.pop();
+                continue;
             }
-            // `draw.cube` takes texels (16 to a block, as a model element's
-            // box does — measured: block-unit coordinates drew a 3-texel speck),
-            // and a face with no UVs takes the box's own texels, so the box
-            // stays at 0..16 under a per-cell translate or its faces sample
-            // neighbouring atlas sprites (measured: offset boxes drew atlas
-            // neighbours instead of the flat tint).
-            let [x, y, z] = cell.relative;
-            event.draw.push();
-            event.draw.translate([x as f32, y as f32, z as f32]);
-            let _ = event.draw.cube(
-                [0.0, 0.0, 0.0],
-                [16.0, 16.0, 16.0],
-                [Some(face); 6],
-                projector_plane_tint(state.grayscale),
-            );
-            event.draw.pop();
         }
+        // `draw.cube` takes texels (16 to a block, as a model element's
+        // box does — measured: block-unit coordinates drew a 3-texel speck),
+        // and a face with no UVs takes the box's own texels, so the box
+        // stays at 0..16 under a per-cell translate or its faces sample
+        // neighbouring atlas sprites (measured: offset boxes drew atlas
+        // neighbours instead of the flat tint).
+        let [x, y, z] = cell.relative;
+        let block = cell.block.as_deref();
+        let tint = match block {
+            None => projector_plane_tint(state.grayscale),
+            Some(id) => {
+                runtime::projector_plane_tint_for(Some(id), map_rgba(Some(id)), state.grayscale)
+            }
+        };
+        event.draw.push();
+        event.draw.translate([x as f32, y as f32, z as f32]);
+        let _ = event
+            .draw
+            .cube([0.0, 0.0, 0.0], [16.0, 16.0, 16.0], [Some(face); 6], tint);
+        event.draw.pop();
     }
     event.draw.pop();
 }
 
 /// `/rftoolsbuilder projector <pos>
-/// load|unload|on|off|grayon|grayoff|rotateon|rotateoff|soundon|soundoff`.
+/// load|unload|on|off|grayon|grayoff|rotateon|rotateoff|soundon|soundoff|rendermodelson|rendermodelsoff`.
 fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
     let usage = "usage: /rftoolsbuilder projector <x> <y> <z> \
-                 <load|unload|on|off|grayon|grayoff|rotateon|rotateoff|soundon|soundoff>";
+                 <load|unload|on|off|grayon|grayoff|rotateon|rotateoff|soundon|soundoff|rendermodelson|rendermodelsoff>";
     let Some(CommandArgumentValue::BlockPos(pos)) = event.command.argument("pos") else {
         return usage.to_owned();
     };
@@ -6260,6 +7006,28 @@ fn projector_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) 
             hud_sync(host, pos);
             format!("Projector sound {}", if sound { "on" } else { "off" })
         }
+        "rendermodelson" | "rendermodelsoff" => {
+            // The jar's GUI `PARAM_RENDERMODELS` toggle (there is no opcode
+            // for it): an idempotent set of the `renderBlockModels` field,
+            // then a projection refresh + client sync. The refresh's
+            // observable half here is `hud_sync`: the submit reads the
+            // synced toggle every frame (the jar also re-requests shape
+            // data with the solid-optimisation flag flipped, which this
+            // port's all-cells enumeration already covers).
+            let render_models = mode == "rendermodelson";
+            if !edit_saved(host, pos, |nbt| {
+                let mut state = proj_state(nbt);
+                state.render_models = render_models;
+                put_proj_state(nbt, &state);
+            }) {
+                return "the projector state could not be saved".to_owned();
+            }
+            hud_sync(host, pos);
+            format!(
+                "Projector render models {}",
+                if render_models { "on" } else { "off" }
+            )
+        }
         _ => usage.to_owned(),
     }
 }
@@ -6319,6 +7087,352 @@ fn projector_status(host: &dyn Host, pos: [i32; 3]) -> String {
             angle_int: state.angle,
         },
     )
+}
+
+/// `/rftoolsbuilder rgb <state>`: the state's MapColor id, its decoded RGBA
+/// (base shade) and the jar's clamped plane tint. `state` is read as
+/// `/setblock` reads a block state, so properties are allowed.
+fn rgb_command(host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> String {
+    let usage = "usage: /rftoolsbuilder rgb <block state>";
+    let Some(CommandArgumentValue::String(name)) = event.command.argument("state") else {
+        return usage.to_owned();
+    };
+    let Some(state) = host.block_state_id(name) else {
+        return format!("unknown block state: {name}");
+    };
+    let Some(id) = host.block_states().map_color(state) else {
+        return format!("no map colour for: {name}");
+    };
+    let Some(rgba) = host
+        .block_states()
+        .map_color_rgba(runtime::map_pixel(id, runtime::MAP_COLOUR_BASE_SHADE))
+    else {
+        return format!("no map colour decode for: {name}");
+    };
+    let block = name.split('[').next().unwrap_or(name.as_str());
+    runtime::map_colour_line(block, id, rgba)
+}
+
+// ---------------------------------------------------------------------------
+// The shape card screen (`GuiShapeCard`): the card item's own mod screen
+// ---------------------------------------------------------------------------
+
+/// The mod's own screen id (`ClientHost::mod_screen_open`): every mod screen is
+/// its mod's, so the hooks check it is ours before drawing or taking input.
+const CARD_SCREEN: &str = "rftoolsbuilder";
+/// The one channel the card screen sends its edit to the server on.
+const CARD_CHANNEL: &str = "rftoolsbuilder:card";
+/// The panel the card screen draws over the world.
+const CARD_PANEL: [f32; 4] = [8.0, 8.0, 200.0, 176.0];
+/// The shape button: it cycles the jar's shapes.
+const CARD_SHAPE: [f32; 4] = [16.0, 32.0, 140.0, 20.0];
+/// The solid/hollow toggle.
+const CARD_SOLID: [f32; 4] = [16.0, 56.0, 140.0, 20.0];
+/// The dimension text field (`"5 5 5"`).
+const CARD_DIMENSION: [f32; 4] = [16.0, 80.0, 140.0, 20.0];
+/// The offset text field (`"0 0 0"`).
+const CARD_OFFSET: [f32; 4] = [16.0, 104.0, 140.0, 20.0];
+/// The button that writes the card.
+const CARD_APPLY: [f32; 4] = [16.0, 128.0, 68.0, 20.0];
+
+/// The screen's state, kept by the mod: its widgets are the mod's own
+/// (`Widgets`), not the game's screen's.
+static CARD_GUI: Mutex<Option<CardGui>> = Mutex::new(None);
+
+/// One open card screen: the card it edits, its widgets and the last answer.
+struct CardGui {
+    /// The card the screen was opened on: what it does not edit stays.
+    base: Card,
+    /// The fields its buttons and text boxes show.
+    edit: runtime::CardEdit,
+    /// The mod-owned widgets (buttons and text fields) and their focus.
+    widgets: Widgets,
+    /// The shape button.
+    shape: WidgetId,
+    /// The solid/hollow button.
+    solid: WidgetId,
+    /// The dimension field.
+    dimension: WidgetId,
+    /// The offset field.
+    offset: WidgetId,
+    /// The Apply button.
+    apply: WidgetId,
+    /// The last answer, drawn under the widgets.
+    message: String,
+}
+
+impl CardGui {
+    /// A screen for `base`, with every widget built and labelled.
+    fn new(base: Card) -> Self {
+        let edit = runtime::CardEdit::of(base);
+        let mut widgets = Widgets::new();
+        let shape = widgets.add_button(Button::new(CARD_SHAPE, Text::literal("")));
+        let solid = widgets.add_button(Button::new(CARD_SOLID, Text::literal("")));
+        let dimension = widgets.add_text_field(TextField::new(CARD_DIMENSION, 32));
+        let offset = widgets.add_text_field(TextField::new(CARD_OFFSET, 32));
+        let apply = widgets.add_button(Button::new(CARD_APPLY, Text::literal("Apply")));
+        let mut gui = Self {
+            base,
+            edit,
+            widgets,
+            shape,
+            solid,
+            dimension,
+            offset,
+            apply,
+            message: String::new(),
+        };
+        gui.refresh();
+        gui
+    }
+
+    /// Writes the edit into the button labels and the text fields.
+    fn refresh(&mut self) {
+        let shape = format!("Shape: {}", self.edit.shape.description());
+        let word = if self.edit.solid { "on" } else { "off" };
+        let solid = format!("Solid: {word}");
+        if let Some(button) = self.widgets.button_mut(self.shape) {
+            button.label = Text::literal(shape);
+        }
+        if let Some(button) = self.widgets.button_mut(self.solid) {
+            button.label = Text::literal(solid);
+        }
+        let [dx, dy, dz] = self.edit.dimension;
+        let [ox, oy, oz] = self.edit.offset;
+        let dimension = format!("{dx} {dy} {dz}");
+        let offset = format!("{ox} {oy} {oz}");
+        if let Some(field) = self.widgets.text_field_mut(self.dimension) {
+            field.set_value(&dimension);
+        }
+        if let Some(field) = self.widgets.text_field_mut(self.offset) {
+            field.set_value(&offset);
+        }
+    }
+
+    /// A button was pressed: run its action.
+    fn press(&mut self, id: WidgetId, host: &dyn ClientHost) {
+        if id == self.shape {
+            self.edit.next_shape();
+        } else if id == self.solid {
+            self.edit.toggle_solid();
+        } else if id == self.apply {
+            self.apply(host);
+            return;
+        } else {
+            return;
+        }
+        self.message = self.edit.summary();
+        self.refresh();
+    }
+
+    /// Writes the fields' values onto the held card: the text boxes are parsed
+    /// (a malformed one keeps the last good value), the edit is validated and
+    /// queued to the server, which owns the stack's write.
+    fn apply(&mut self, host: &dyn ClientHost) {
+        if let Some(field) = self.widgets.text_field(self.dimension)
+            && let Some(dimension) = runtime::parse_dimension(field.value())
+        {
+            self.edit.dimension = dimension;
+        }
+        if let Some(field) = self.widgets.text_field(self.offset)
+            && let Some(offset) = runtime::parse_offset(field.value())
+        {
+            self.edit.offset = offset;
+        }
+        let mut next = self.base;
+        match self.edit.apply_to(&mut next) {
+            Ok(()) => {
+                self.base = next;
+                let text = self.edit.encode();
+                let encoded = mod_api::encode_payload(&text, mod_api::PAYLOAD_DECODE_BUDGET);
+                match encoded {
+                    Ok(bytes) => {
+                        let id = PayloadId(CARD_CHANNEL.to_owned());
+                        let sent = host.queue_payload_to_server(&id, PayloadBytes(bytes));
+                        self.message = match sent {
+                            Ok(_) => "Applied".to_owned(),
+                            Err(error) => format!("Send failed: {error:?}"),
+                        };
+                    }
+                    Err(error) => self.message = format!("Encode failed: {error:?}"),
+                }
+            }
+            Err(runtime::CardError::TooLarge { cells, limit }) => {
+                self.message = format!("Too large: {cells} cells (limit {limit})");
+            }
+        }
+        self.refresh();
+    }
+}
+
+/// A card in hand was used: on the client it opens the shape card screen.
+/// The server has no screen to open and lets the item's own use run.
+fn on_card_use_item(host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
+    if event.hand != Hand::Main {
+        return None;
+    }
+    let HostSide::Client(client) = host else {
+        return None;
+    };
+    let data = CardData::read(event.stack);
+    if event.stack.item().id(&*client) != CARD_ITEM {
+        return None;
+    }
+    if let Ok(mut gui) = CARD_GUI.lock() {
+        *gui = Some(CardGui::new(data.card));
+    }
+    let opened = client.mod_screen_open(CARD_SCREEN);
+    opened.then_some(InteractionResult::Success)
+}
+
+/// Draws the card screen when it is the open one.
+pub(crate) fn on_card_screen_render(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+    if host.mod_screen() != Some(CARD_SCREEN) {
+        return;
+    }
+    let Ok(mut gui) = CARD_GUI.lock() else {
+        return;
+    };
+    let Some(gui) = gui.as_mut() else {
+        return;
+    };
+    let draw = &mut *event.draw;
+    draw.fill(CARD_PANEL, 0xf010_1418);
+    draw.text("Shape Card", [16.0, 14.0], 0xffff_ffff, false);
+    let summary = gui.edit.summary();
+    draw.text(&summary, [16.0, 152.0], 0xffa0_a0a0, false);
+    draw.text(&gui.message, [88.0, 134.0], 0xffff_ffff, false);
+    let _ = gui.widgets.draw(draw, host, event.screen.mouse);
+}
+
+/// Takes a press on the card screen's widgets.
+pub(crate) fn on_card_screen_press(
+    host: &dyn ClientHost,
+    event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+) -> Flow {
+    if host.mod_screen() != Some(CARD_SCREEN) {
+        return Flow::Continue;
+    }
+    let Ok(mut gui) = CARD_GUI.lock() else {
+        return Flow::Continue;
+    };
+    let Some(gui) = gui.as_mut() else {
+        return Flow::Continue;
+    };
+    let outcome = {
+        let widgets = &mut gui.widgets;
+        widgets.mouse_pressed(host, event.screen.mouse, event.button, event.modifiers)
+    };
+    if let Outcome::Pressed(id) = outcome {
+        gui.press(id, host);
+    }
+    if outcome.handled() {
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+
+/// Takes a release the card screen's widgets were dragging.
+pub(crate) fn on_card_screen_release(
+    host: &dyn ClientHost,
+    event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+) -> Flow {
+    if host.mod_screen() != Some(CARD_SCREEN) {
+        return Flow::Continue;
+    }
+    let Ok(mut gui) = CARD_GUI.lock() else {
+        return Flow::Continue;
+    };
+    let Some(gui) = gui.as_mut() else {
+        return Flow::Continue;
+    };
+    if gui.widgets.mouse_released(event.button).handled() {
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+
+/// Takes a key on the card screen: Tab moves the focus, Enter presses, a field
+/// edits.
+pub(crate) fn on_card_screen_key(
+    host: &dyn ClientHost,
+    event: &mut ScreenKeyPressedPreEvent<'_>,
+) -> Flow {
+    if host.mod_screen() != Some(CARD_SCREEN) {
+        return Flow::Continue;
+    }
+    let Ok(mut gui) = CARD_GUI.lock() else {
+        return Flow::Continue;
+    };
+    let Some(gui) = gui.as_mut() else {
+        return Flow::Continue;
+    };
+    let outcome = gui.widgets.key_pressed(host, event.key, event.modifiers);
+    if let Outcome::Pressed(id) = outcome {
+        gui.press(id, host);
+    }
+    if outcome.handled() {
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+
+/// Takes a typed character into the card screen's focused text field.
+pub(crate) fn on_card_screen_char(
+    host: &dyn ClientHost,
+    event: &mut ScreenCharTypedPreEvent<'_>,
+) -> Flow {
+    if host.mod_screen() != Some(CARD_SCREEN) {
+        return Flow::Continue;
+    }
+    let Ok(mut gui) = CARD_GUI.lock() else {
+        return Flow::Continue;
+    };
+    let Some(gui) = gui.as_mut() else {
+        return Flow::Continue;
+    };
+    if gui.widgets.char_typed(host, event.c).handled() {
+        event.cancelled = true;
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+
+/// Registers the card screen's edit channel (`register`): the client queues the
+/// edit, the server writes it onto the held card.
+fn register_card_channel(registrar: &mut dyn Registrar) {
+    let mut payloads = registrar.payload_handlers();
+    let mut view = payloads.registrar("1");
+    let id = PayloadId(CARD_CHANNEL.to_owned());
+    let _token =
+        view.play_to_server_typed::<String>(id, |text, context| apply_card_edit(&text, context));
+}
+
+/// The card screen's edit reaching the server: the one place the held stack is
+/// written, since a client cannot write its own inventory.
+fn apply_card_edit(text: &str, context: &mut dyn IPayloadContext) -> Result<(), String> {
+    let Some(edit) = runtime::CardEdit::decode(text) else {
+        return Err("the card screen sent an unreadable card".to_owned());
+    };
+    let player = context.player().map_err(|error| format!("{error:?}"))?;
+    let host = context
+        .server_host()
+        .map_err(|error| format!("{error:?}"))?;
+    let Some(mut data) = held_card(host, &player) else {
+        return Err("no shape card in the main hand".to_owned());
+    };
+    let applied = edit.apply_to(&mut data.card);
+    if let Err(runtime::CardError::TooLarge { cells, limit }) = applied {
+        return Err(format!("too large: {cells} cells (limit {limit})"));
+    }
+    if write_held_card(host, &player, &data) {
+        Ok(())
+    } else {
+        Err("the card could not be written".to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -6547,12 +7661,22 @@ mod tests {
         set_energy(&mut nbt, 8_100);
         assert_eq!(energy_of(&nbt), 8_100);
         let mut spent = 0;
-        assert!(spend(&mut nbt, &mut spent, cell_cost(CellCharge::Quarry)));
+        assert!(spend(
+            &mut nbt,
+            &mut spent,
+            cell_cost(CellCharge::Quarry),
+            0.0
+        ));
         assert_eq!(energy_of(&nbt), 7_800);
         assert_eq!(spent, 300);
         // An empty buffer cannot pay a cell and leaves both the buffer and the spend untouched.
         set_energy(&mut nbt, 50);
-        assert!(!spend(&mut nbt, &mut spent, cell_cost(CellCharge::Quarry)));
+        assert!(!spend(
+            &mut nbt,
+            &mut spent,
+            cell_cost(CellCharge::Quarry),
+            0.0
+        ));
         assert_eq!(energy_of(&nbt), 50);
         assert_eq!(spent, 300);
         // The jar's max, not an overflowing int, is what a saved compound reports.
@@ -6561,12 +7685,46 @@ mod tests {
     }
 
     #[test]
+    fn the_infused_level_rides_the_saved_compound() {
+        let mut nbt = Compound::new();
+        assert_eq!(infused_of(&nbt), 0);
+        nbt.insert(key!(K_INFUSED), Tag::Int(128));
+        assert_eq!(infused_of(&nbt), 128);
+        // Out-of-range reads clamp to the jar's cap; a non-int is no level at all.
+        nbt.insert(key!(K_INFUSED), Tag::Int(9_999));
+        assert_eq!(infused_of(&nbt), runtime::MAX_INFUSE);
+        nbt.insert(key!(K_INFUSED), Tag::String("x".into()));
+        assert_eq!(infused_of(&nbt), 0);
+    }
+
+    #[test]
+    fn an_infused_builder_cell_costs_less() {
+        let mut nbt = Compound::new();
+        set_energy(&mut nbt, 10_000);
+        let mut spent = 0;
+        // 300 * (3 - 0.5) / 3 = 250 exactly.
+        assert!(spend(
+            &mut nbt,
+            &mut spent,
+            cell_cost(CellCharge::Quarry),
+            0.5
+        ));
+        assert_eq!(spent, 250);
+        assert_eq!(energy_of(&nbt), 9_750);
+    }
+
+    #[test]
     fn twenty_seven_quarry_cells_spend_the_exact_buffer_difference() {
         let mut nbt = Compound::new();
         set_energy(&mut nbt, 20_000);
         let mut spent = 0;
         for _ in 0..27 {
-            assert!(spend(&mut nbt, &mut spent, cell_cost(CellCharge::Quarry)));
+            assert!(spend(
+                &mut nbt,
+                &mut spent,
+                cell_cost(CellCharge::Quarry),
+                0.0
+            ));
         }
         assert_eq!(spent, 8_100);
         assert_eq!(energy_of(&nbt), 11_900);
@@ -6575,7 +7733,12 @@ mod tests {
         set_energy(&mut nbt, 20_000);
         spent = 0;
         for _ in 0..27 {
-            assert!(spend(&mut nbt, &mut spent, cell_cost(CellCharge::Void)));
+            assert!(spend(
+                &mut nbt,
+                &mut spent,
+                cell_cost(CellCharge::Void),
+                0.0
+            ));
         }
         assert_eq!(spent, 6_750);
     }
@@ -6754,6 +7917,17 @@ mod tests {
     }
 
     #[test]
+    fn a_half_infused_shield_spike_costs_875_and_deals_6_25() {
+        // The projector's own DefaultInfusable: (int)(1000 * 1 * (4 - 0.5) / 4)
+        // = 875 FE a spike where the plain rig pays 1000, and
+        // 5.0 * 1 * (1 + 0.5 / 2) = 6.25 damage where the plain spike takes 5.0.
+        assert_eq!(shield_spike(128, ShieldMode::Generic), (875, 6.25));
+        assert_eq!(shield_spike(0, ShieldMode::Generic), (1_000, 5.0));
+        // The player-type base is the jar's 2000: (int)(2000 * 3.5 / 4) = 1750.
+        assert_eq!(shield_spike(128, ShieldMode::Player), (1_750, 6.25));
+    }
+
+    #[test]
     fn the_projector_grayscale_toggle_defaults_off_and_round_trips() {
         // The jar constructor defaults `grayscale` false and saves it under
         // the key "grayscale"; an absent field reads as that default, and the
@@ -6830,5 +8004,30 @@ mod tests {
         put_proj_state(&mut nbt, &state);
         assert_eq!(nbt.get(&key!("sound")), Some(&Tag::Byte(1)));
         assert!(proj_state(&nbt).sound);
+    }
+
+    #[test]
+    fn the_projector_render_models_toggle_defaults_off_and_round_trips() {
+        // The jar constructor defaults `renderBlockModels` false and both
+        // loads read it unguarded, so an absent field is off; the toggle set
+        // survives the saved compound under the jar's own key "render_models"
+        // and the client update tag the submit reads.
+        let empty = Compound::new();
+        assert!(
+            !proj_state(&empty).render_models,
+            "absent field is the jar default (off)"
+        );
+        let mut nbt = Compound::new();
+        let mut state = proj_state(&empty);
+        state.render_models = true;
+        put_proj_state(&mut nbt, &state);
+        assert_eq!(
+            nbt.get(&key!("render_models")),
+            Some(&Tag::Byte(1)),
+            "saved under the jar's own key"
+        );
+        assert!(proj_state(&nbt).render_models);
+        let tag = projector_update_tag(&nbt);
+        assert!(proj_state(&tag).render_models);
     }
 }

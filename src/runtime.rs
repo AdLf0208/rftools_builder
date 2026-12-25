@@ -82,6 +82,12 @@ pub const ENERGY_MAX_INSERT: i32 = 20_000;
 pub const RF_PER_OPERATION: u32 = 500;
 /// `BuilderConfiguration.builderRfPerQuarry`: the base cost of a broken cell (300).
 pub const RF_PER_QUARRY: u32 = 300;
+/// `BuilderConfiguration.silkquarryShapeCardFactor`: the silk quarry card's multiplier on
+/// that base (`ldc2_w … double 3.0d`), applied by `ShapeCardType.getRfNeeded()`.
+pub const SILK_QUARRY_FACTOR: f64 = 3.0;
+/// `BuilderConfiguration.fortunequarryShapeCardFactor`: the fortune quarry card's multiplier
+/// (`double 2.0d`), applied the same way.
+pub const FORTUNE_QUARRY_FACTOR: f64 = 2.0;
 /// `BuilderConfiguration.builderRfPerSkipped`: the cost of a filtered-out cell (50). The port
 /// carries no filter module, so no cell is skipped for a filter and this cost never fires here.
 pub const RF_PER_SKIPPED: u32 = 50;
@@ -102,9 +108,35 @@ pub const FLUID_TANK_CAPACITY: u32 = 64_000;
 /// `BuilderConfiguration.quarryInfusionSpeedFactor` (20): blocks per tick gained per infusion
 /// point. The jar's *cost* uses `getInfusedFactor()` as `(3 - factor) / 3` instead.
 pub const INFUSION_SPEED_FACTOR: i32 = 20;
-/// The Builder's infusion factor. This package has no infuser, so it is the jar's un-infused
-/// value and the cost multiplier is exactly 1.
+/// `GeneralConfig.maxInfuse`'s default (256): the most infused levels a machine carries and
+/// the divisor of [`infusion_factor`]. A server config upstream; the package format has no
+/// config file yet (`notes.md`).
+pub const MAX_INFUSE: i32 = 256;
+/// The un-infused factor of the machines whose own infused level is not plumbed yet (the
+/// movers, the shield projector, the space chamber). The Builder reads its live level instead:
+/// [`infusion_factor`] of its saved `infusable` int.
 pub const INFUSION_FACTOR: f32 = 0.0;
+
+/// `IInfusable.getInfusedFactor()`: a machine's own infused level over the cap, 0..=1. The
+/// level is the block entity's, seeded from the item's `mcjtylib:infusable` component when it
+/// is placed (here `rftoolsbase:infused`, the sibling port's form of it).
+#[must_use]
+pub fn infusion_factor(infused: i32) -> f32 {
+    infused.clamp(0, MAX_INFUSE) as f32 / MAX_INFUSE as f32
+}
+
+/// The walk's cells this tick: `checkStateServerShaped`'s
+/// `for (i = 0; i < quarryBaseSpeed + factor × quarryInfusionSpeedFactor; i++)`. The bound is
+/// the jar's float, so a fractional value admits the next whole `i` (factor 1/256 walks 9).
+#[must_use]
+pub fn cells_per_tick(infused: i32) -> u32 {
+    let bound = BLOCKS_PER_TICK as f32 + infusion_factor(infused) * INFUSION_SPEED_FACTOR as f32;
+    let mut cells = 0;
+    while (cells as f32) < bound {
+        cells += 1;
+    }
+    cells
+}
 /// `commonQuarryBlock`'s own guard: a 3×3×3 box around the Builder is never quarried.
 pub const BUILDER_CELLS: i32 = 1;
 /// `BuilderTileEntity.DONT_REMOVE_ME`, a block tag upstream creates and ships no members
@@ -1022,6 +1054,109 @@ pub fn projector_plane_tint(grayscale: bool) -> u32 {
     }
 }
 
+/// `ShapeBlockInfo.COL_LAVA`: the jar's flat lava plane colour.
+pub const PROJECTOR_COLOUR_LAVA: [f32; 3] = [0.831_372_56, 0.352_941_2, 0.070_588_24];
+
+/// `ShapeBlockInfo.COL_NETHERBRICK`: the flat colour of the three
+/// nether-brick blocks.
+pub const PROJECTOR_COLOUR_NETHERBRICK: [f32; 3] = [0.176_470_6, 0.090_196_08, 0.105_882_354];
+
+/// The block whose plane the jar special-cases back to
+/// [`PROJECTOR_DEFAULT_COLOUR`].
+pub const PROJECTOR_SUPPORT_BLOCK: &str = "rftoolsbuilder:support";
+
+/// The shade index whose map-pixel decode is the unshaded `MapColor.col`:
+/// `MapColor.getColorFromPackedId` scales by 255/255 for shade 2, so
+/// `map_color_rgba((id << 2) | 2)` is the colour `ShapeBlockInfo.getColor`
+/// reads from the block's `MapColor`.
+pub const MAP_COLOUR_BASE_SHADE: u8 = 2;
+
+/// Pack a `MapColor` id and a shade index into the byte
+/// `MapColor.getColorFromPackedId` decodes: the upper six bits are the id,
+/// the lower two the shade.
+#[must_use]
+pub fn map_pixel(id: u8, shade: u8) -> u8 {
+    (id << 2) | (shade & 3)
+}
+
+/// `ShapeBlockInfo.getColor`'s final clamp: a channel whose `c * 1.2`
+/// overshoots 1.0 is replaced by 0.825 (the jar tests the scaled value).
+#[must_use]
+pub fn projector_colour_clamp(colour: [f32; 3]) -> [f32; 3] {
+    colour.map(|channel| if channel * 1.2 > 1.0 { 0.825 } else { channel })
+}
+
+/// `MapColor.col` as the jar's float colour: the RGBA bytes over 255.
+#[must_use]
+pub fn projector_map_colour(rgba: [u8; 4]) -> [f32; 3] {
+    [
+        f32::from(rgba[0]) / 255.0,
+        f32::from(rgba[1]) / 255.0,
+        f32::from(rgba[2]) / 255.0,
+    ]
+}
+
+/// The jar's `ShapeBlockInfo.getColor` for one palette cell: a palette
+/// value of 0 (`None`) is [`PROJECTOR_DEFAULT_COLOUR`]; lava and the three
+/// nether-brick blocks are their constants; the package's support block is
+/// the default again; every other block is its `MapColor` (`map_rgba`, the
+/// state's decoded colour), falling back to the default when the state does
+/// not resolve, as the jar's setup path leaves such a cell at palette 0.
+/// Every branch is clamped by [`projector_colour_clamp`].
+#[must_use]
+pub fn projector_block_colour(block: Option<&str>, map_rgba: Option<[u8; 4]>) -> [f32; 3] {
+    let colour = match block {
+        None => PROJECTOR_DEFAULT_COLOUR,
+        Some("minecraft:lava") => PROJECTOR_COLOUR_LAVA,
+        Some(
+            "minecraft:nether_bricks"
+            | "minecraft:nether_brick_fence"
+            | "minecraft:nether_brick_stairs",
+        ) => PROJECTOR_COLOUR_NETHERBRICK,
+        Some(PROJECTOR_SUPPORT_BLOCK) => PROJECTOR_DEFAULT_COLOUR,
+        Some(_) => map_rgba.map_or(PROJECTOR_DEFAULT_COLOUR, projector_map_colour),
+    };
+    projector_colour_clamp(colour)
+}
+
+/// A plane's colour: [`projector_block_colour`], greyscaled when the
+/// projector's toggle is on (the jar's `renderPlaneImmediate` branch).
+#[must_use]
+pub fn projector_plane_colour(
+    block: Option<&str>,
+    map_rgba: Option<[u8; 4]>,
+    grayscale: bool,
+) -> [f32; 3] {
+    let colour = projector_block_colour(block, map_rgba);
+    if grayscale {
+        projector_grey_colour(colour)
+    } else {
+        colour
+    }
+}
+
+/// [`projector_plane_colour`] packed as the `0xRRGGBB` tint the pin's
+/// `BlockEntityDrawContext::cube` takes.
+#[must_use]
+pub fn projector_plane_tint_for(
+    block: Option<&str>,
+    map_rgba: Option<[u8; 4]>,
+    grayscale: bool,
+) -> u32 {
+    projector_tint(projector_plane_colour(block, map_rgba, grayscale))
+}
+
+/// `/rftoolsbuilder rgb`'s reply: the block's MapColor id, its decoded RGBA
+/// and the jar's clamped plane tint.
+#[must_use]
+pub fn map_colour_line(block: &str, id: u8, rgba: [u8; 4]) -> String {
+    let tint = projector_tint(projector_block_colour(Some(block), Some(rgba)));
+    format!(
+        "{block}: map colour {id}, rgba {:02x}{:02x}{:02x}{:02x}, tint {tint:06x}",
+        rgba[0], rgba[1], rgba[2], rgba[3]
+    )
+}
+
 /// The jar's `ScannerConfiguration.baseProjectorVolume` default: "The volume
 /// for the projector sound (0.0 is off)".
 pub const PROJECTOR_SOUND_VOLUME: f32 = 0.4;
@@ -1036,6 +1171,29 @@ pub fn projector_sound_volume(sound_on: bool) -> f32 {
         PROJECTOR_SOUND_VOLUME
     } else {
         0.0
+    }
+}
+
+/// How one projector cell is drawn: its block model, or a tinted plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectorCellDraw {
+    /// The cell's block model (a ghost/scan cell's own block, or the dummy
+    /// SUPPORT state a palette-0 cell decodes to).
+    Model,
+    /// A tinted plane cube (the jar's `renderPlaneImmediate` faces).
+    Plane,
+}
+
+/// The jar's `renderShapeInWorld` branch per cell: with `renderBlockModels`
+/// on every cell draws its block model; off, every cell draws its tinted
+/// plane (a palette-0 cell [`projector_plane_tint`], a cell carrying a block
+/// its MapColor colour [`projector_plane_tint_for`]).
+#[must_use]
+pub fn projector_cell_draw(render_models: bool) -> ProjectorCellDraw {
+    if render_models {
+        ProjectorCellDraw::Model
+    } else {
+        ProjectorCellDraw::Plane
     }
 }
 
@@ -1350,6 +1508,26 @@ impl Quarry {
         } else {
             "Normal quarry"
         }
+    }
+
+    /// One cell's base FE cost for this card, before the hardness and infusion multipliers:
+    /// `ShapeCardType.getRfNeeded()`, `builderRfPerQuarry` times the silk
+    /// ([`SILK_QUARRY_FACTOR`]) or fortune ([`FORTUNE_QUARRY_FACTOR`]) factor. The void card
+    /// returns the port's slice-6 ruling ([`cell_cost`]'s `Void`, 250) instead of the jar's
+    /// `(int)(builderRfPerQuarry × 0.5)` = 150; the difference is recorded in `notes.md`.
+    #[must_use]
+    pub fn base_cost(self) -> u32 {
+        if self.voids {
+            return cell_cost(CellCharge::Void);
+        }
+        let factor = if self.silk {
+            SILK_QUARRY_FACTOR
+        } else if self.fortune {
+            FORTUNE_QUARRY_FACTOR
+        } else {
+            1.0
+        };
+        (f64::from(RF_PER_QUARRY) * factor) as u32
     }
 }
 
@@ -1883,6 +2061,155 @@ impl Card {
         let (cells, truncated) = self.cells_within([0, 0, 0], cap, work);
         (cells.len() as u64, truncated)
     }
+}
+
+/// One shape card screen's card fields, as its buttons and text boxes change them.
+///
+/// This is the pure half of the screen (`GuiShapeCard`): the glue owns the
+/// widgets and the host, and calls these rules when a button is pressed or a
+/// field typed. [`CardEdit::apply_to`] writes the fields onto a card keeping
+/// everything the screen does not edit (the card type, its void list, its turn
+/// and its saved children).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardEdit {
+    /// The shape shown.
+    pub shape: Shape,
+    /// Solid or hollow.
+    pub solid: bool,
+    /// The box size shown, clamped as the card stores it.
+    pub dimension: [i32; 3],
+    /// The offset shown, clamped as the card stores it.
+    pub offset: [i32; 3],
+}
+
+impl CardEdit {
+    /// The editable fields of `card`, clamped as the card's own readout is.
+    #[must_use]
+    pub fn of(card: Card) -> Self {
+        let card = card.clamped();
+        Self {
+            shape: card.shape,
+            solid: card.solid,
+            dimension: card.dimension,
+            offset: card.offset,
+        }
+    }
+
+    /// Moves to the next shape in the jar's enum order, wrapping to the first.
+    pub fn next_shape(&mut self) -> Shape {
+        let all = Shape::ALL;
+        let at = all
+            .iter()
+            .position(|shape| *shape == self.shape)
+            .unwrap_or(0);
+        self.shape = all[(at + 1) % all.len()];
+        self.shape
+    }
+
+    /// Flips solid to hollow and back.
+    pub fn toggle_solid(&mut self) -> bool {
+        self.solid = !self.solid;
+        self.solid
+    }
+
+    /// Writes these fields onto `card` (the card's clamps applied) and validates it.
+    /// The card is left untouched when the result is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`CardError::TooLarge`] when the clamped box holds more than [`MAX_CARD_CELLS`].
+    pub fn apply_to(self, card: &mut Card) -> Result<(), CardError> {
+        let mut next = *card;
+        next.shape = self.shape;
+        next.solid = self.solid;
+        next.dimension = self.dimension;
+        next.offset = self.offset;
+        let checked = next.validate()?;
+        *card = checked;
+        Ok(())
+    }
+
+    /// The one-line summary the screen shows: the shape, its solidity, its size
+    /// and its offset, as the card tooltip words them.
+    #[must_use]
+    pub fn summary(self) -> String {
+        format!(
+            "{} ({}) {}x{}x{} offset {} {} {}",
+            self.shape.description(),
+            if self.solid { "Solid" } else { "Hollow" },
+            self.dimension[0],
+            self.dimension[1],
+            self.dimension[2],
+            self.offset[0],
+            self.offset[1],
+            self.offset[2]
+        )
+    }
+
+    /// The canonical text the screen sends to the server and the server reads
+    /// back: the shape's description, the solid flag and both vectors.
+    #[must_use]
+    pub fn encode(self) -> String {
+        format!(
+            "{}|{}|{} {} {}|{} {} {}",
+            self.shape.description(),
+            u8::from(self.solid),
+            self.dimension[0],
+            self.dimension[1],
+            self.dimension[2],
+            self.offset[0],
+            self.offset[1],
+            self.offset[2]
+        )
+    }
+
+    /// Reads [`CardEdit::encode`]'s text back, clamping each vector as a field does.
+    /// `None` when the text is not one this screen wrote.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.split('|');
+        let shape = Shape::parse(parts.next()?)?;
+        let solid = match parts.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+        let dimension = parse_dimension(parts.next()?)?;
+        let offset = parse_offset(parts.next()?)?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            shape,
+            solid,
+            dimension,
+            offset,
+        })
+    }
+}
+
+/// Parses a dimension field (`"5 5 5"`): exactly three integers, each clamped
+/// into the jar's `0..=MAX_DIMENSION` as the card stores it.
+#[must_use]
+pub fn parse_dimension(text: &str) -> Option<[i32; 3]> {
+    parse_vector(text, 0, MAX_DIMENSION)
+}
+
+/// Parses an offset field (`"0 0 0"`): exactly three integers, each clamped
+/// into the jar's `-MAX_OFFSET..=MAX_OFFSET`.
+#[must_use]
+pub fn parse_offset(text: &str) -> Option<[i32; 3]> {
+    parse_vector(text, -MAX_OFFSET, MAX_OFFSET)
+}
+
+/// Exactly three whitespace-separated integers, each clamped into `low..=high`.
+fn parse_vector(text: &str, low: i32, high: i32) -> Option<[i32; 3]> {
+    let mut out = [0; 3];
+    let mut parts = text.split_whitespace();
+    for value in &mut out {
+        *value = parts.next()?.parse::<i32>().ok()?.clamp(low, high);
+    }
+    parts.next().is_none().then_some(out)
 }
 
 /// The number of cells a box of `dim` holds, saturating.
@@ -2442,6 +2769,59 @@ pub fn forced_line(at: [i32; 3], chunks: &[[i32; 2]]) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Fake-player placement: the game's own placement path (slice 33)
+// ---------------------------------------------------------------------------
+
+/// The fake actor's name: the pin refuses names outside 1–16 printable characters
+/// (`lan/conn.rs`), so it stays inside the vanilla cap.
+pub const FAKE_ACTOR_NAME: &str = "RFToolsBuilder";
+
+/// A stable uuid for the Builder's fake actor, from its block position: the pin finds or
+/// creates a fake by uuid, so one Builder reuses its actor while two Builders never share
+/// one. A different prefix from [`ticket_owner`]'s keeps the actor and the chunk ticket
+/// separate identities.
+#[must_use]
+pub fn fake_actor_uuid(pos: [i32; 3]) -> u128 {
+    let coord = |value: i32| (value as u32) as u128;
+    // `FP` in the high 32 bits, then the three signed coordinates in 32 bits each.
+    (0x4650_0001u128 << 96) | (coord(pos[0]) << 64) | (coord(pos[1]) << 32) | coord(pos[2])
+}
+
+/// What a player-turn placement of one cell answered (`PlayerWorldRefusal`'s cases
+/// folded to what the Builder does with them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerPlace {
+    /// The state was written; the block's own `setPlacedBy` ran with it.
+    Written,
+    /// The cell already held exactly that state; nothing was written.
+    Unchanged,
+    /// The game refused (no level, out of the world, unloaded, a stale handle).
+    Refused,
+}
+
+/// What the Builder does after one player-turn placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceResult {
+    /// The block is in place: charge the cell and move on.
+    Placed,
+    /// Nothing was written but the item was taken: put it back.
+    Lost,
+    /// The game would not place: write the default state directly, as before.
+    Fallback,
+}
+
+/// The outcome of one player-turn placement: a write is charged, an unchanged cell
+/// gives the item back, and a refusal falls back to the direct write.
+#[must_use]
+pub fn place_result(answer: PlayerPlace) -> PlaceResult {
+    match answer {
+        PlayerPlace::Written => PlaceResult::Placed,
+        PlayerPlace::Unchanged => PlaceResult::Lost,
+        PlayerPlace::Refused => PlaceResult::Fallback,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Energy: the Builder's FE buffer and the jar's per-cell cost (slice 6)
 // ---------------------------------------------------------------------------
 
@@ -2470,19 +2850,47 @@ pub fn cell_cost(charge: CellCharge) -> u32 {
     }
 }
 
-/// `BuilderTileEntity.getEnergyForBlock`'s infusion multiplier, `(3 - factor) / 3`. The jar
-/// reads `DefaultInfusable.getInfusedFactor()`; with no infuser this package always pays the
-/// full base cost. Factor 0 is 1 and a fully infused factor of 3 is free.
+/// `BuilderTileEntity.getEnergyForBlock`'s infusion multiplier, `(3 - factor) / 3`. Factor 0
+/// is 1 and a fully infused factor of 1 is two thirds. Read only; the jar's arithmetic order
+/// (multiply by `3 - factor`, then divide) is in [`adjusted_cost`].
 #[must_use]
 pub fn infusion_multiplier(factor: f32) -> f32 {
     (3.0 - factor) / 3.0
 }
 
-/// A cell's cost at a given infusion factor. The port keeps the jar's formula but substitutes
-/// [`INFUSION_FACTOR`] for its own un-infused builder, so the in-game cost is exact.
+/// A cell's cost at a given infusion factor, in the jar's own `f32` order:
+/// `rf = (int)(rf × (3.0 - infused) / 3.0)` multiplies first, then divides. Computing
+/// `cost × ((3 - factor) / 3)` instead rounds a factor-0.5 stone cell to 1249 where the jar
+/// pays 1250.
 #[must_use]
 pub fn adjusted_cost(cost: u32, factor: f32) -> u32 {
-    (f64::from(cost) * f64::from(infusion_multiplier(factor))) as u32
+    (cost as f32 * (3.0 - factor) / 3.0) as u32
+}
+
+/// The fluid blocks this pin's world expresses as blocks: the same two ids the fluid path's
+/// source read names. `handleSingleBlock` gives a fluid block hardness 1.0 whatever its
+/// state's destroy speed (`isFluidBlock`); the jar asks `instanceof LiquidBlock`, which would
+/// also catch a modded fluid, while this package's fluid model already knows only these two.
+#[must_use]
+pub fn is_fluid_block(block: &str) -> bool {
+    matches!(block, "minecraft:water" | "minecraft:lava")
+}
+
+/// `BuilderTileEntity.handleSingleBlock`'s per-block multiplier on a machine card's cost:
+/// `(int)((hardness + 1) × 2)`, the Java `f2i` truncation of the float product. Shape and
+/// liquid cards never reach it (the jar skips both), air is skipped before it, and an
+/// unbreakable cell is skipped too, so the hardness here is a real block's.
+#[must_use]
+pub fn hardness_factor(hardness: f32) -> u32 {
+    ((hardness + 1.0) * 2.0) as u32
+}
+
+/// One acted quarry cell's FE cost: the card's base cost times the block's hardness factor,
+/// then the infusion multiplier, in the jar's own order
+/// (`rf *= (int)((hardness + 1) × 2)`, then `rf = (int)(rf × (3 - infused) / 3)`).
+#[must_use]
+pub fn hardened_cost(base: u32, hardness: f32, infusion: f32) -> u32 {
+    adjusted_cost(base.saturating_mul(hardness_factor(hardness)), infusion)
 }
 
 /// What `/rftoolsbuilder energy <pos>` reports: the saved buffer and what this Builder has spent.
@@ -2497,6 +2905,9 @@ pub struct EnergyStatus {
     /// FE spent specifically on filtered-out cells (`builderRfPerSkipped`), so an in-game
     /// assertion can read `M × 50` for the skipped cells apart from the build/quarry spend.
     pub filter_skipped: u64,
+    /// The Builder's own infused level (the saved `infusable` int, 0..=256), printed as its
+    /// factor so an infused rig's readout proves the level reached the cost.
+    pub infused: i32,
 }
 
 /// The parsed energy readout: stored/capacity, lifetime spend, every per-cell cost and the
@@ -2514,7 +2925,7 @@ pub fn energy_line(status: &EnergyStatus) -> String {
         cell_cost(CellCharge::Quarry),
         cell_cost(CellCharge::Void),
         cell_cost(CellCharge::Skipped),
-        INFUSION_FACTOR as i32,
+        infusion_factor(status.infused),
         status.filter_skipped,
     )
 }
@@ -2761,10 +3172,13 @@ pub const MOVER_CONTROLLER_RECEIVE: u32 = 1000;
 /// The mover's one card slot (upstream's `MoverTileEntity` slot 0).
 pub const MOVER_CARD_SLOT: u32 = 0;
 
-/// Flag bits in a mover's saved data: a card in its slot and a move in flight.
-/// These are the two conditions `MoverTileEntity.isAvailable` reads.
+/// Flag bits in a mover's saved data: a card in its slot, a move in flight, and
+/// whether the move has grabbed its entities. The first two are what
+/// `MoverTileEntity.isAvailable` reads; the third marks the jar's filled
+/// `grabbedEntities` map, so the grab runs once even when it found nothing.
 pub const MOVER_HAS_CARD: i32 = 1;
 pub const MOVER_MOVING: i32 = 2;
+pub const MOVER_GRABBED: i32 = 4;
 
 /// The mover's menu data slots. Commands write them with
 /// `BlockEntityRef::set_data_slots`; the BE tick reads them from `event.entity.data`.
@@ -2773,7 +3187,21 @@ pub const MOV_SLOT_TOTAL: usize = 1;
 pub const MOV_SLOT_DONE: usize = 2;
 pub const MOV_SLOT_DEST: usize = 3;
 pub const MOV_SLOT_DELIVERED: usize = 6;
-pub const MOV_SLOT_COUNT: usize = 7;
+/// The vehicle card's cell count, then three i32 per cell (`dx dy dz` relative
+/// to the mover): `VehicleCard.getBlocks`' block list, whose box is the grab
+/// AABB (`EntityMovementLogic.getVehicleAABB`).
+pub const MOV_SLOT_VEHICLE: usize = 7;
+/// The cap on one card's vehicle cells. The jar has none (a vehicle is a whole
+/// multiblock), but the port's menu-data channel is 256 ints, shared with the
+/// grabbed map below.
+pub const MAX_VEHICLE_CELLS: usize = 8;
+/// The grabbed entity count, then four i32 per entity uuid. The jar keys its
+/// `grabbedEntities` map by numeric entity id; the port's stable id is the uuid
+/// the pin exposes (`EntityRef::known_uuid`).
+pub const MOV_SLOT_GRABBED: usize = MOV_SLOT_VEHICLE + 1 + 3 * MAX_VEHICLE_CELLS;
+/// The cap on one move's grabbed entities (the jar has none).
+pub const MAX_GRABBED: usize = 8;
+pub const MOV_SLOT_COUNT: usize = MOV_SLOT_GRABBED + 1 + 4 * MAX_GRABBED;
 
 /// `MoverControllerTileEntity.getPowerPerMove`:
 /// `(int)(rfPerMove * (2 - infusedFactor) / 2)` at infusion factor 0 is 1000 FE.
@@ -2832,24 +3260,167 @@ pub fn mover_available(flags: i32) -> bool {
 }
 
 /// `arriveAtDestination`: the card moves into the destination's slot 0, the
-/// source's card and both ends' pending move are cleared.
+/// source's card, pending move and grabbed map are cleared.
 #[must_use]
 pub fn arrival_flags(source: i32, dest: i32) -> (i32, i32) {
     (
-        source & !MOVER_HAS_CARD & !MOVER_MOVING,
+        source & !MOVER_HAS_CARD & !MOVER_MOVING & !MOVER_GRABBED,
         dest | MOVER_HAS_CARD,
     )
 }
 
-/// The vehicle's grab volume. Upstream derives an AABB from the vehicle card's
-/// block list; this package carries a one-cell vehicle, so the AABB is the
-/// mover cell and the 3×3 of cells above it.
+/// The vehicle's cells a mover's card carries, relative to the mover.
 #[must_use]
-pub fn grab_volume(at: [i32; 3]) -> ([f64; 3], [f64; 3]) {
-    (
-        [at[0] as f64 - 1.0, at[1] as f64, at[2] as f64 - 1.0],
-        [at[0] as f64 + 2.0, at[1] as f64 + 2.0, at[2] as f64 + 2.0],
-    )
+pub fn vehicle_cells(slots: &[i32]) -> Vec<[i32; 3]> {
+    let count = slots
+        .get(MOV_SLOT_VEHICLE)
+        .copied()
+        .unwrap_or(0)
+        .clamp(0, MAX_VEHICLE_CELLS as i32) as usize;
+    let rest = slots.get(MOV_SLOT_VEHICLE + 1..).unwrap_or(&[]);
+    let (cells, _) = rest.as_chunks::<3>();
+    cells
+        .iter()
+        .take(count)
+        .map(|cell| [cell[0], cell[1], cell[2]])
+        .collect()
+}
+
+/// Writes the vehicle's cells, dropping anything past the cap.
+pub fn set_vehicle(slots: &mut [i32], cells: &[[i32; 3]]) {
+    let kept = cells.len().min(MAX_VEHICLE_CELLS);
+    slots[MOV_SLOT_VEHICLE] = kept as i32;
+    for (i, cell) in cells.iter().take(kept).enumerate() {
+        let base = MOV_SLOT_VEHICLE + 1 + 3 * i;
+        slots[base..base + 3].copy_from_slice(cell);
+    }
+}
+
+/// `EntityMovementLogic.getVehicleAABB`: the box over the vehicle's blocks,
+/// `min` at the block and `max` at block + 1 (the exclusive bound the game's
+/// `AABB` uses). An empty vehicle is the jar's inverted AABB, which intersects
+/// nothing: `None`.
+#[must_use]
+pub fn grab_aabb(cells: &[[i32; 3]], at: [i32; 3]) -> Option<([f64; 3], [f64; 3])> {
+    let mut min = [i32::MAX; 3];
+    let mut max = [i32::MIN; 3];
+    for cell in cells {
+        for (axis, cell_axis) in cell.iter().enumerate() {
+            let block = at[axis].saturating_add(*cell_axis);
+            min[axis] = min[axis].min(block);
+            max[axis] = max[axis].max(block.saturating_add(1));
+        }
+    }
+    if (0..3).any(|axis| max[axis] <= min[axis]) {
+        return None;
+    }
+    Some((
+        [min[0] as f64, min[1] as f64, min[2] as f64],
+        [max[0] as f64, max[1] as f64, max[2] as f64],
+    ))
+}
+
+/// Strict box overlap (`AABB.intersects`): face-only contact on any axis is not
+/// an intersection, matching the game's `Level.getEntities` test.
+#[must_use]
+pub fn entity_box_intersects(box_corners: [[f64; 3]; 2], min: [f64; 3], max: [f64; 3]) -> bool {
+    let [lo, hi] = box_corners;
+    (0..3).all(|axis| lo[axis] < max[axis] && hi[axis] > min[axis])
+}
+
+/// The entity ids the card-derived AABB grabs (`EntityMovementLogic.getVehicleAABB`
+/// over `VehicleCard.getBlocks`, then `Level.getEntities`): only entities whose
+/// box strictly overlaps the vehicle's own box, never a fixed 3x3 around the mover.
+/// An empty vehicle intersects nothing.
+#[must_use]
+pub fn grab_in_aabb(
+    cells: &[[i32; 3]],
+    at: [i32; 3],
+    candidates: &[([[f64; 3]; 2], u128)],
+) -> Vec<u128> {
+    let Some((min, max)) = grab_aabb(cells, at) else {
+        return Vec::new();
+    };
+    candidates
+        .iter()
+        .filter(|(bounds, _)| entity_box_intersects(*bounds, min, max))
+        .map(|(_, uuid)| *uuid)
+        .collect()
+}
+
+/// Parses a `/movervehicle` cell list: whitespace-separated whole numbers in
+/// triples, at most [`MAX_VEHICLE_CELLS`] cells.
+pub fn parse_vehicle_cells(text: &str) -> Result<Vec<[i32; 3]>, String> {
+    let mut numbers = Vec::new();
+    for word in text.split_whitespace() {
+        let number: i32 = word
+            .parse()
+            .map_err(|_| format!("vehicle cells: '{word}' is not a whole number"))?;
+        numbers.push(number);
+    }
+    if numbers.len() % 3 != 0 {
+        return Err(format!(
+            "vehicle cells: {} numbers is not whole cells (three per cell)",
+            numbers.len()
+        ));
+    }
+    if numbers.len() / 3 > MAX_VEHICLE_CELLS {
+        return Err(format!(
+            "vehicle cells: {} cells is more than the {MAX_VEHICLE_CELLS} a card carries",
+            numbers.len() / 3
+        ));
+    }
+    let (cells, _) = numbers.as_chunks::<3>();
+    Ok(cells.iter().map(|c| [c[0], c[1], c[2]]).collect())
+}
+
+/// Four menu slots per entity uuid (the pin's id type is `EntityUuid(u128)`).
+#[must_use]
+pub fn uuid_slots(uuid: u128) -> [i32; 4] {
+    [
+        (uuid >> 96) as u32 as i32,
+        (uuid >> 64) as u32 as i32,
+        (uuid >> 32) as u32 as i32,
+        uuid as u32 as i32,
+    ]
+}
+
+/// The uuid four menu slots carry at the start of `slots`.
+#[must_use]
+pub fn slots_uuid(slots: &[i32]) -> u128 {
+    let part = |i: usize| u128::from(slots.get(i).copied().unwrap_or(0) as u32);
+    (part(0) << 96) | (part(1) << 64) | (part(2) << 32) | part(3)
+}
+
+/// The entities one move grabbed: the jar's `grabbedEntities` keys.
+#[must_use]
+pub fn grabbed_ids(slots: &[i32]) -> Vec<u128> {
+    let count = slots
+        .get(MOV_SLOT_GRABBED)
+        .copied()
+        .unwrap_or(0)
+        .clamp(0, MAX_GRABBED as i32) as usize;
+    let rest = slots.get(MOV_SLOT_GRABBED + 1..).unwrap_or(&[]);
+    let (ids, _) = rest.as_chunks::<4>();
+    ids.iter().take(count).map(|id| slots_uuid(id)).collect()
+}
+
+/// Writes the grabbed entities, dropping anything past the cap.
+pub fn set_grabbed(slots: &mut [i32], ids: &[u128]) {
+    let kept = ids.len().min(MAX_GRABBED);
+    slots[MOV_SLOT_GRABBED] = kept as i32;
+    for (i, uuid) in ids.iter().take(kept).enumerate() {
+        let base = MOV_SLOT_GRABBED + 1 + 4 * i;
+        slots[base..base + 4].copy_from_slice(&uuid_slots(*uuid));
+    }
+}
+
+/// On arrival the card - and the vehicle it carries (`VehicleCard`'s
+/// `VehicleData` component) - goes to the destination; the source keeps none.
+pub fn transfer_vehicle(source: &mut [i32], dest: &mut [i32]) {
+    let cells = vehicle_cells(source);
+    set_vehicle(dest, &cells);
+    set_vehicle(source, &[]);
 }
 
 /// A mover's saved state, as the byte-stable `/moverstatus` line prints it.
@@ -2862,13 +3433,17 @@ pub struct MoverStatus {
     pub dest: [i32; 3],
     pub delivered: i32,
     pub energy: u32,
+    /// The vehicle card's cells (`VehicleCard.getBlocks`).
+    pub vehicle: usize,
+    /// The entities this move grabbed (`grabbedEntities`).
+    pub grabbed: usize,
 }
 
 /// The byte-stable mover readout.
 #[must_use]
 pub fn mover_line(s: &MoverStatus) -> String {
     format!(
-        "Mover at {} {} {}: {}/{} ticks to {} {} {}, delivered {}, {}/{} FE",
+        "Mover at {} {} {}: {}/{} ticks to {} {} {}, delivered {}, {}/{} FE, vehicle {} cell(s), grabbed {}",
         s.at[0],
         s.at[1],
         s.at[2],
@@ -2879,16 +3454,26 @@ pub fn mover_line(s: &MoverStatus) -> String {
         s.dest[2],
         s.delivered,
         s.energy,
-        MOVER_CONTROLLER_MAX_RF
+        MOVER_CONTROLLER_MAX_RF,
+        s.vehicle,
+        s.grabbed
     )
 }
 
-/// The byte-stable controller readout.
+/// The byte-stable controller readout: the buffer, the FE a move costs at the
+/// controller's own saved infused level, and the factor it read.
 #[must_use]
-pub fn controller_line(at: [i32; 3], energy: u32) -> String {
+pub fn controller_line(at: [i32; 3], energy: u32, infused: i32) -> String {
+    let factor = infusion_factor(infused);
     format!(
-        "Controller at {} {} {}: {}/{} FE, {} FE/move",
-        at[0], at[1], at[2], energy, MOVER_CONTROLLER_MAX_RF, RF_PER_MOVE
+        "Controller at {} {} {}: {}/{} FE, {} FE/move, infusion {}",
+        at[0],
+        at[1],
+        at[2],
+        energy,
+        MOVER_CONTROLLER_MAX_RF,
+        power_per_move(factor),
+        factor
     )
 }
 
@@ -3017,13 +3602,17 @@ pub struct ShieldStatus {
     pub energy: u32,
     pub hits: u32,
     pub last_damage: f32,
+    /// The projector's own infused level (the saved `infusable` int, 0..=256),
+    /// printed as its factor so an infused rig's readout proves the level
+    /// reached the spike path.
+    pub infused: i32,
 }
 
 /// The byte-stable shield readout.
 #[must_use]
 pub fn shield_line(s: &ShieldStatus) -> String {
     format!(
-        "Shield Projector at {} {} {}: composed {} cells, {}, {}, {} hits x {:.1}, {}/{} FE",
+        "Shield Projector at {} {} {}: composed {} cells, {}, {}, {} hits x {:.1}, {}/{} FE, infusion {}",
         s.at[0],
         s.at[1],
         s.at[2],
@@ -3033,12 +3622,13 @@ pub fn shield_line(s: &ShieldStatus) -> String {
         s.hits,
         s.last_damage,
         s.energy,
-        SHIELD_MAX_RF
+        SHIELD_MAX_RF,
+        infusion_factor(s.infused)
     )
 }
 
 // ---------------------------------------------------------------------------
-// The space chamber (slice 12): copy / move / swap
+// The space chamber (slice 12): copy / move / swap; collect / back (slice 41)
 // ---------------------------------------------------------------------------
 
 /// The jar's `BuilderMode` (`modules/builder/blocks/BuilderMode`): five modes,
@@ -3075,14 +3665,24 @@ impl ChamberMode {
             Self::Collect => "Collect",
         }
     }
+
+    /// The word the readout uses for its cell count: the modes that work the
+    /// destination call it `acted`; Collect stores and Back restores.
+    pub fn count_word(self) -> &'static str {
+        match self {
+            Self::Copy | Self::Move | Self::Swap => "acted",
+            Self::Collect => "stored",
+            Self::Back => "restored",
+        }
+    }
 }
 
 /// `BuilderConfiguration.builderRfPerOperation`, the chamber's per-cell base cost.
 pub const CHAMBER_RF_PER_CELL: u32 = 500;
 
 /// `copyBlock`'s cost: `(int)(builderRfPerOperation * dimensionCost *
-/// (4 - infused) / 4)`. Only the same-dimension, un-infused case is carried, so
-/// the cost is the jar's 500 FE a cell.
+/// (4 - infused) / 4)`. The same-dimension cost factor is 1 in this package, so
+/// the cost is the jar's 500 FE a cell at infusion 0 and 437 at factor 0.5.
 pub fn chamber_cost(infused: f32) -> u32 {
     (CHAMBER_RF_PER_CELL as f32 * (4.0 - infused) / 4.0) as u32
 }
@@ -3121,36 +3721,193 @@ impl SupportStatus {
 /// What a chamber mode does to the source volume and its entities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChamberPlan {
-    /// Move/Swap clear the source cells to air; Copy leaves them.
+    /// Move/Swap clear the source cells to air; Copy leaves them, and Collect
+    /// clears exactly the cells it stored.
     pub clear_source: bool,
-    /// Move/Swap carry the entities in the volume to the destination; Copy does not.
+    /// Move/Swap carry the entities in the volume when the entity mode is on
+    /// (`chamber_entity_move`); Copy never does.
     pub move_entities: bool,
     /// Swap writes the destination's old blocks back into the source.
     pub swap: bool,
+    /// Collect stores the source volume in the controller's repository.
+    pub store: bool,
+    /// Back writes the repository back into the source positions.
+    pub restore: bool,
 }
 
-/// The jar's mode dispatch for the chamber. `Back` and `Collect` are named in
-/// `BuilderMode` but have no destination-side repository in this package, so
-/// they are refused rather than carried.
-pub fn chamber_plan(mode: ChamberMode) -> Option<ChamberPlan> {
+/// The jar's mode dispatch for the chamber. All five `BuilderMode` chamber
+/// modes are carried: Copy/Move/Swap project the source volume onto the
+/// destination, Collect stores the source in the controller's saved
+/// repository and clears it, and Back restores that repository.
+pub fn chamber_plan(mode: ChamberMode) -> ChamberPlan {
     match mode {
-        ChamberMode::Copy => Some(ChamberPlan {
+        ChamberMode::Copy => ChamberPlan {
             clear_source: false,
             move_entities: false,
             swap: false,
-        }),
-        ChamberMode::Move => Some(ChamberPlan {
+            store: false,
+            restore: false,
+        },
+        ChamberMode::Move => ChamberPlan {
             clear_source: true,
             move_entities: true,
             swap: false,
-        }),
-        ChamberMode::Swap => Some(ChamberPlan {
+            store: false,
+            restore: false,
+        },
+        ChamberMode::Swap => ChamberPlan {
             clear_source: false,
             move_entities: true,
             swap: true,
-        }),
-        ChamberMode::Back | ChamberMode::Collect => None,
+            store: false,
+            restore: false,
+        },
+        ChamberMode::Collect => ChamberPlan {
+            clear_source: true,
+            move_entities: false,
+            swap: false,
+            store: true,
+            restore: false,
+        },
+        ChamberMode::Back => ChamberPlan {
+            clear_source: false,
+            move_entities: false,
+            swap: false,
+            store: false,
+            restore: true,
+        },
     }
+}
+
+/// What the entity half of a chamber pass does. The jar's `BuilderData.Flags`
+/// `entityMode` (default off) gates `moveEntities`/`swapEntities`: Move carries the
+/// source volume's entities to the destination, Swap exchanges both volumes', and
+/// Copy and Collect never touch them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityMove {
+    /// Nothing is carried: the entity mode is off, or the mode has no entity half.
+    None,
+    /// Move: the source volume's entities follow the blocks to the destination.
+    Forward,
+    /// Swap: each volume's entities trade places with the other's.
+    Swap,
+}
+
+/// The jar's `handleBlock` entity dispatch under the saved entity-mode flag.
+/// Back's `swapEntities` is not carried: this port's Back restores a store that
+/// holds no entities (slice 41, difference 4).
+pub fn chamber_entity_move(mode: ChamberMode, entity_mode: bool) -> EntityMove {
+    if !entity_mode {
+        return EntityMove::None;
+    }
+    match mode {
+        ChamberMode::Move => EntityMove::Forward,
+        ChamberMode::Swap => EntityMove::Swap,
+        ChamberMode::Copy | ChamberMode::Back | ChamberMode::Collect => EntityMove::None,
+    }
+}
+
+/// Parse a boolean flag command's word: the jar's flags are booleans; `on`/`off`
+/// are the command's spellings and `true`/`false` the jar's own.
+fn parse_flag(word: &str) -> Option<bool> {
+    match word {
+        "on" | "true" => Some(true),
+        "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parse the entity-mode command's word.
+pub fn parse_entity_mode(word: &str) -> Option<bool> {
+    parse_flag(word)
+}
+
+/// Parse the support-mode command's word.
+pub fn parse_support_mode(word: &str) -> Option<bool> {
+    parse_flag(word)
+}
+
+/// The jar's `SupportStatus` for one cell of a chamber volume (`isMovable` ->
+/// `BlockInformation.getBlockLevel`): a machine this package owns is `error`
+/// (the pass must not move it), and everything else - air (`FREE`) or an
+/// ordinary block (`OK`) - is `ok`. The `warn` value exists in the enum and in
+/// `max`, but the jar's classifier never answers it.
+pub fn chamber_cell_support(own_machine: bool) -> SupportStatus {
+    if own_machine {
+        SupportStatus::Error
+    } else {
+        SupportStatus::Ok
+    }
+}
+
+/// Which end of a chamber cell pair a support marker sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerEnd {
+    /// The source cell is empty and the destination holds a block.
+    Source,
+    /// The destination cell is empty and the source holds a block.
+    Destination,
+}
+
+/// One support marker the chamber leaves for a cell pair: the empty end it
+/// marks and the worse `isMovable` status of the two ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportMarker {
+    pub end: MarkerEnd,
+    pub status: SupportStatus,
+}
+
+/// The jar's `makeSupportBlocks` decision for one cell pair: when exactly one
+/// end is empty, a marker goes into it carrying `SupportStatus.max` of the two
+/// ends. Both empty (nothing will change) and both held place none.
+pub fn chamber_support_marker(
+    src_empty: bool,
+    dst_empty: bool,
+    src: SupportStatus,
+    dst: SupportStatus,
+) -> Option<SupportMarker> {
+    if src_empty == dst_empty {
+        return None;
+    }
+    Some(SupportMarker {
+        end: if src_empty {
+            MarkerEnd::Source
+        } else {
+            MarkerEnd::Destination
+        },
+        status: SupportStatus::max(src, dst),
+    })
+}
+
+/// The jar's `SupportBlock.removeBlock` walk: the connected chain of support
+/// blocks around `start`, reachable through the 26 neighbours of each cell, each
+/// cell once (the jar clears a cell before scanning it, so it never walks one
+/// twice; the order is not observable, every cell becomes air). `is_support`
+/// answers whether a position holds a support block; empty when `start` is not
+/// one.
+pub fn support_chain(start: [i32; 3], is_support: impl Fn([i32; 3]) -> bool) -> Vec<[i32; 3]> {
+    if !is_support(start) {
+        return Vec::new();
+    }
+    let mut seen: std::collections::BTreeSet<[i32; 3]> = std::collections::BTreeSet::new();
+    seen.insert(start);
+    let mut pending = vec![start];
+    let mut chain = Vec::new();
+    while let Some(pos) = pending.pop() {
+        chain.push(pos);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let next = [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+                    if next != pos && !seen.contains(&next) && is_support(next) {
+                        seen.insert(next);
+                        pending.push(next);
+                    }
+                }
+            }
+        }
+    }
+    chain
 }
 
 /// The byte-stable readout of the last chamber operation.
@@ -3161,25 +3918,41 @@ pub struct ChamberStatus {
     pub cells: u32,
     pub offset: [i32; 3],
     pub energy: u32,
+    /// The cells the mode acted on: placed/copied (Copy/Move/Swap), stored
+    /// (Collect) or restored (Back).
     pub acted: u32,
+    /// The controller's own infused level (the saved `infusable` int, 0..=256),
+    /// printed as its factor so an infused rig's readout proves the level
+    /// reached the cost path.
+    pub infused: i32,
 }
 
-/// Rewrite of the jar's chamber HUD line as one parseable status.
+/// Rewrite of the jar's chamber HUD line as one parseable status. Copy/Move/
+/// Swap print the projection they worked; Collect/Back work the source alone,
+/// so they print no offset and name their count `stored`/`restored`.
 pub fn chamber_line(s: &ChamberStatus) -> String {
-    format!(
-        "Space Chamber Controller at {} {} {}: {} mode, {} cells, offset {} {} {}, \
-         {} acted, {} FE",
+    let mut line = format!(
+        "Space Chamber Controller at {} {} {}: {} mode, {} cells",
         s.at[0],
         s.at[1],
         s.at[2],
         s.mode.name(),
-        s.cells,
-        s.offset[0],
-        s.offset[1],
-        s.offset[2],
+        s.cells
+    );
+    if !matches!(s.mode, ChamberMode::Collect | ChamberMode::Back) {
+        line.push_str(&format!(
+            ", offset {} {} {}",
+            s.offset[0], s.offset[1], s.offset[2]
+        ));
+    }
+    line.push_str(&format!(
+        ", {} {}, {} FE, infusion {}",
         s.acted,
-        s.energy
-    )
+        s.mode.count_word(),
+        s.energy,
+        infusion_factor(s.infused)
+    ));
+    line
 }
 
 // --- the progress HUD (gap 13, 0.2.14) -------------------------------------
@@ -4956,12 +5729,140 @@ mod tests {
             stored: 991_900,
             spent: 8_100,
             filter_skipped: 0,
+            infused: 0,
         };
         assert_eq!(
             energy_line(&status),
             "Builder at 22 102 -7: energy 991900/1000000 FE, spent 8100 FE, build 500 FE/cell, \
              quarry 300 FE/cell, void 250 FE/cell, skip 50 FE/cell, infusion 0, filter skipped 0 FE"
         );
+        // The readout prints the factor of the level, so an infused rig's line is provable.
+        let infused = EnergyStatus {
+            infused: 128,
+            ..status
+        };
+        let line = energy_line(&infused);
+        assert!(line.contains("infusion 0.5"), "{line}");
+    }
+
+    // --- Slice 37: the infusion factor (IInfusable.getInfusedFactor) ---
+
+    #[test]
+    fn the_infused_level_is_a_factor_of_the_jars_cap() {
+        // `GeneralConfig.maxInfuse` default 256; the factor is the level over it.
+        assert_eq!(MAX_INFUSE, 256);
+        assert_eq!(infusion_factor(0), 0.0);
+        assert_eq!(infusion_factor(128), 0.5);
+        assert_eq!(infusion_factor(256), 1.0);
+        // The component's range is 0..=maxInfuse: out-of-range reads clamp.
+        assert_eq!(infusion_factor(300), 1.0);
+        assert_eq!(infusion_factor(-5), 0.0);
+    }
+
+    #[test]
+    fn the_walk_grows_by_twenty_cells_per_infusion_point() {
+        // `checkStateServerShaped`: `for (i = 0; i < 8 + factor * 20; i++)`, a float bound, so
+        // a fractional value admits the next whole i.
+        assert_eq!(cells_per_tick(0), 8);
+        assert_eq!(cells_per_tick(1), 9); // 8.078125
+        assert_eq!(cells_per_tick(64), 13); // exactly 13
+        assert_eq!(cells_per_tick(128), 18);
+        assert_eq!(cells_per_tick(192), 23);
+        assert_eq!(cells_per_tick(255), 28); // 27.921875
+        assert_eq!(cells_per_tick(256), 28);
+    }
+
+    #[test]
+    fn an_infused_builder_cell_costs_the_jars_float_order() {
+        // Java: `rf = (int)(rf * (3.0f - infused) / 3.0f)`, multiply first. A factor-0.5
+        // stone quarry cell is 1500 * 2.5 / 3 = 1250 exactly, not 1500 * (2.5/3) = 1249.
+        assert_eq!(adjusted_cost(1500, 0.5), 1250);
+        assert_eq!(adjusted_cost(1500, 1.5), 750);
+        assert_eq!(hardened_cost(cell_cost(CellCharge::Quarry), 1.5, 0.5), 1250);
+        assert_eq!(
+            27 * hardened_cost(cell_cost(CellCharge::Quarry), 1.5, 0.5),
+            33_750
+        );
+        // The shape card pays the same multiplier on its 500 base: 500 * 2.5 / 3 = 416.
+        assert_eq!(adjusted_cost(cell_cost(CellCharge::Build), 0.5), 416);
+    }
+
+    // --- Slice 35: the per-block hardness multiplier (handleSingleBlock) ---
+
+    #[test]
+    fn the_jars_hardness_factor_is_read_not_guessed() {
+        // `BuilderTileEntity.handleSingleBlock`: rf *= (int)((hardness + 1) * 2).
+        assert_eq!(hardness_factor(1.5), 5); // stone
+        assert_eq!(hardness_factor(50.0), 102); // obsidian
+        assert_eq!(hardness_factor(0.5), 3); // dirt
+        assert_eq!(hardness_factor(0.6), 3); // gravel: (1.6 * 2) = 3.2, the f2i truncation
+        assert_eq!(hardness_factor(1.0), 4); // the jar's isFluidBlock hardness
+        assert_eq!(hardness_factor(0.0), 2); // the bare formula
+        assert_eq!(hardness_factor(2.25), 6); // (3.25 * 2) = 6.5 -> 6
+        // A fluid block is charged hardness 1.0, not its state's destroy speed (water is 100).
+        assert!(is_fluid_block("minecraft:water"));
+        assert!(is_fluid_block("minecraft:lava"));
+        assert!(!is_fluid_block("minecraft:stone"));
+        assert_eq!(hardness_factor(1.0), 4);
+        assert_ne!(hardness_factor(100.0), 4);
+    }
+
+    #[test]
+    fn twenty_seven_stone_cells_cost_forty_thousand_five_hundred_fe() {
+        let stone = hardened_cost(cell_cost(CellCharge::Quarry), 1.5, INFUSION_FACTOR);
+        assert_eq!(stone, 1500);
+        assert_eq!(27 * stone, 40_500);
+        // Obsidian: (50 + 1) * 2 = 102, so 300 * 102 = 30600 a cell.
+        let obsidian = hardened_cost(cell_cost(CellCharge::Quarry), 50.0, INFUSION_FACTOR);
+        assert_eq!(obsidian, 30_600);
+        assert_eq!(27 * obsidian, 826_200);
+        // Not the flat cost: the multiplier is what these numbers prove.
+        assert_ne!(stone, cell_cost(CellCharge::Quarry));
+        assert_ne!(obsidian, cell_cost(CellCharge::Quarry));
+    }
+
+    #[test]
+    fn a_void_card_cell_pays_the_hardness_multiplier_too() {
+        let cell = hardened_cost(cell_cost(CellCharge::Void), 1.5, INFUSION_FACTOR);
+        assert_eq!(cell, 1250);
+        assert_eq!(27 * cell, 33_750);
+    }
+
+    #[test]
+    fn the_hardness_multiplier_comes_before_the_infusion_multiplier() {
+        // The jar multiplies rf by the hardness factor first, then by (3 - infused) / 3.
+        assert_eq!(hardened_cost(300, 1.5, 0.0), 1500);
+        assert_eq!(hardened_cost(300, 1.5, 1.5), 750);
+        assert_eq!(hardened_cost(300, 1.5, 3.0), 0);
+    }
+
+    // --- Slice 36: the silk/fortune quarry cost factors (ShapeCardType.getRfNeeded) ---
+
+    #[test]
+    fn the_silk_and_fortune_cards_multiply_the_quarry_base() {
+        // `BuilderConfiguration`'s defaults: silk 3.0, fortune 2.0.
+        assert_eq!(SILK_QUARRY_FACTOR, 3.0);
+        assert_eq!(FORTUNE_QUARRY_FACTOR, 2.0);
+        let card = |suffix: &str| Quarry::parse(suffix).expect(suffix);
+        assert_eq!(card("quarry").base_cost(), 300);
+        assert_eq!(card("quarry_silk").base_cost(), 900);
+        assert_eq!(card("quarry_fortune").base_cost(), 600);
+        assert_eq!(card("quarry_clear").base_cost(), 300);
+        assert_eq!(card("quarry_clear_silk").base_cost(), 900);
+        assert_eq!(card("quarry_clear_fortune").base_cost(), 600);
+        // The void card keeps the port's slice-6 ruling (250), not the jar's 150.
+        assert_eq!(card("void").base_cost(), 250);
+    }
+
+    #[test]
+    fn twenty_seven_silk_stone_cells_cost_one_hundred_twenty_one_thousand_five_hundred_fe() {
+        let card = |suffix: &str| Quarry::parse(suffix).expect(suffix);
+        let stone = |quarry: Quarry| 27 * hardened_cost(quarry.base_cost(), 1.5, INFUSION_FACTOR);
+        assert_eq!(stone(card("quarry")), 40_500);
+        assert_eq!(stone(card("quarry_silk")), 121_500);
+        assert_eq!(stone(card("quarry_fortune")), 81_000);
+        // The factors are before the hardness multiplier: 900 * 5, not 900 + 300 * 5.
+        assert_ne!(stone(card("quarry_silk")), stone(card("quarry")) + 27 * 900);
     }
 
     // --- Slice 7: the filter module and filtered placement ---
@@ -5206,6 +6107,7 @@ mod tests {
     fn the_movers_power_per_move_is_the_jars_thousand_fe_at_infusion_zero() {
         assert_eq!(RF_PER_MOVE, 1000);
         assert_eq!(power_per_move(INFUSION_FACTOR), 1000);
+        assert_eq!(power_per_move(0.5), 750);
         assert_eq!(power_per_move(1.0), 500);
         assert_eq!(power_per_move(2.0), 0);
     }
@@ -5240,6 +6142,9 @@ mod tests {
         let (source, dest) = arrival_flags(MOVER_HAS_CARD | MOVER_MOVING, 0);
         assert_eq!(source, 0);
         assert_eq!(dest, MOVER_HAS_CARD);
+        // The grabbed map ends with the move: a stale map must not survive the arrival.
+        let (source, _) = arrival_flags(MOVER_HAS_CARD | MOVER_MOVING | MOVER_GRABBED, 0);
+        assert_eq!(source, 0);
         // A second arrival over an already-loaded destination is a no-op on its card.
         let (source, dest) = arrival_flags(MOVER_HAS_CARD, MOVER_HAS_CARD);
         assert_eq!(source, 0);
@@ -5257,13 +6162,149 @@ mod tests {
                 dest: [14, 100, 10],
                 delivered: 0,
                 energy: 100_000,
+                vehicle: 2,
+                grabbed: 1,
             }),
-            "Mover at 10 100 10: 2/4 ticks to 14 100 10, delivered 0, 100000/100000 FE"
+            "Mover at 10 100 10: 2/4 ticks to 14 100 10, delivered 0, 100000/100000 FE, vehicle 2 cell(s), grabbed 1"
         );
         assert_eq!(
-            controller_line([9, 100, 10], 100_000),
-            "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move"
+            controller_line([9, 100, 10], 100_000, 0),
+            "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move, infusion 0"
         );
+    }
+
+    #[test]
+    fn the_mover_controllers_readout_names_its_infusion_factor() {
+        // 128 of the jar's 256 is factor 0.5: the same move costs 750, not 1000.
+        assert_eq!(
+            controller_line([9, 100, 10], 99_250, 128),
+            "Controller at 9 100 10: 99250/100000 FE, 750 FE/move, infusion 0.5"
+        );
+        assert_eq!(
+            controller_line([9, 100, 10], 100_000, 0),
+            "Controller at 9 100 10: 100000/100000 FE, 1000 FE/move, infusion 0"
+        );
+    }
+
+    #[test]
+    fn the_grab_aabb_is_the_box_of_the_cards_own_cells() {
+        // The jar's `getVehicleAABB`: min over the vehicle's blocks, max = block + 1.
+        // An empty vehicle is the jar's inverted AABB, which grabs nothing.
+        assert_eq!(grab_aabb(&[], [10, 100, 10]), None);
+        assert_eq!(
+            grab_aabb(&[[0, 0, 0]], [10, 100, 10]),
+            Some(([10.0, 100.0, 10.0], [11.0, 101.0, 11.0]))
+        );
+        // A two-cell vehicle is two blocks wide, not the old fixed 3x3 around the mover.
+        assert_eq!(
+            grab_aabb(&[[0, 0, 0], [0, 1, 0]], [10, 100, 10]),
+            Some(([10.0, 100.0, 10.0], [11.0, 102.0, 11.0]))
+        );
+        assert_eq!(
+            grab_aabb(&[[1, 0, 0], [0, 0, 0]], [10, 100, 10]),
+            Some(([10.0, 100.0, 10.0], [12.0, 101.0, 11.0]))
+        );
+        // Cells below the mover extend the box down; the order of the cells does not matter.
+        assert_eq!(
+            grab_aabb(&[[0, -2, 0], [0, 0, 0]], [0, 0, 0]),
+            Some(([0.0, -2.0, 0.0], [1.0, 1.0, 1.0]))
+        );
+    }
+
+    #[test]
+    fn the_grab_selects_only_entities_whose_box_overlaps_the_card_aabb() {
+        // Mover at [20, 101, 24] with the two-cell vehicle [[0,0,0],[0,1,0]]:
+        // AABB [20,101,24]..[21,103,25]. A NoAI cow teleported onto the east edge
+        // (x=21, feet y=102, z=24.5) has box [20.55,102,24.05]..[21.45,103.4,24.95]
+        // and straddles it. The cow west of the mover (x=19.5) has box
+        // [19.05,102,24.05]..[19.95,103.4,24.95] - inside the old fixed 3x3,
+        // outside the card's AABB. Face-only contact at y=103 is not an overlap.
+        let candidates = [
+            ([[20.55, 102.0, 24.05], [21.45, 103.4, 24.95]], 1112u128),
+            ([[19.05, 102.0, 24.05], [19.95, 103.4, 24.95]], 1113u128),
+            ([[20.0, 103.0, 24.0], [20.9, 104.0, 24.9]], 1114u128),
+        ];
+        assert_eq!(
+            grab_in_aabb(&[[0, 0, 0], [0, 1, 0]], [20, 101, 24], &candidates),
+            vec![1112]
+        );
+        // An empty vehicle grabs nothing, whatever stands at the mover.
+        assert_eq!(
+            grab_in_aabb(&[], [20, 101, 24], &candidates),
+            Vec::<u128>::new()
+        );
+    }
+
+    #[test]
+    fn the_grabbed_map_is_frozen_once_for_the_whole_move() {
+        // The jar keys its `grabbedEntities` map once on the first moving tick.
+        // As the volume travels east a bystander enters its path, but the fixed
+        // map never sweeps it up: only the ids recorded at the source are moved.
+        let mut slots = vec![0i32; MOV_SLOT_COUNT];
+        set_vehicle(&mut slots, &[[0, 0, 0], [0, 1, 0]]);
+        set_grabbed(&mut slots, &[1112]);
+        let delta = step_delta([20, 101, 24], [24, 101, 24], 4);
+        assert_eq!(delta, [1.0, 0.0, 0.0]);
+        let bystander = [([[22.05, 102.0, 24.05], [22.95, 103.4, 24.95]], 1113u128)];
+        assert_eq!(
+            grab_in_aabb(&[[0, 0, 0], [0, 1, 0]], [22, 101, 24], &bystander),
+            vec![1113],
+            "the bystander is in the moved volume at tick 2"
+        );
+        assert_eq!(
+            grabbed_ids(&slots),
+            vec![1112],
+            "but the grabbed map recorded at the source still names only the edge cow"
+        );
+    }
+
+    #[test]
+    fn a_vehicle_card_round_trips_its_cells_through_the_movers_slots() {
+        let mut slots = vec![0i32; MOV_SLOT_COUNT];
+        assert_eq!(vehicle_cells(&slots), Vec::<[i32; 3]>::new());
+        set_vehicle(&mut slots, &[[0, 0, 0], [0, 1, 0]]);
+        assert_eq!(vehicle_cells(&slots), vec![[0, 0, 0], [0, 1, 0]]);
+        // More cells than the cap are dropped, never written past it.
+        let many = vec![[1, 2, 3]; MAX_VEHICLE_CELLS + 3];
+        set_vehicle(&mut slots, &many);
+        assert_eq!(vehicle_cells(&slots).len(), MAX_VEHICLE_CELLS);
+        // On arrival the card travels to the destination, leaving the source empty.
+        let mut dest = vec![0i32; MOV_SLOT_COUNT];
+        transfer_vehicle(&mut slots, &mut dest);
+        assert_eq!(vehicle_cells(&dest).len(), MAX_VEHICLE_CELLS);
+        assert!(vehicle_cells(&slots).is_empty());
+    }
+
+    #[test]
+    fn a_vehicle_card_is_parsed_from_its_cell_list() {
+        assert_eq!(
+            parse_vehicle_cells("0 0 0 0 1 0"),
+            Ok(vec![[0, 0, 0], [0, 1, 0]])
+        );
+        assert_eq!(parse_vehicle_cells("-1 2 -3"), Ok(vec![[-1, 2, -3]]));
+        assert!(
+            parse_vehicle_cells("0 0").is_err(),
+            "half a cell is refused"
+        );
+        assert!(parse_vehicle_cells("0 0 x").is_err(), "a word is refused");
+        let too_many = "0 0 0 ".repeat(MAX_VEHICLE_CELLS + 1);
+        assert!(
+            parse_vehicle_cells(&too_many).is_err(),
+            "the cap is enforced"
+        );
+    }
+
+    #[test]
+    fn the_grabbed_map_holds_entity_uuids() {
+        let mut slots = vec![0i32; MOV_SLOT_COUNT];
+        assert_eq!(grabbed_ids(&slots), Vec::<u128>::new());
+        // A uuid with its high bit set survives the four i32 fields.
+        let uuid = 0xf123_4567_89ab_cdef_0123_4567_89ab_cdefu128;
+        set_grabbed(&mut slots, &[uuid, 1]);
+        assert_eq!(grabbed_ids(&slots), vec![uuid, 1]);
+        let more = vec![7u128; MAX_GRABBED + 2];
+        set_grabbed(&mut slots, &more);
+        assert_eq!(grabbed_ids(&slots).len(), MAX_GRABBED);
     }
 
     // --- the shields (0.2.11) ---------------------------------------------
@@ -5328,12 +6369,30 @@ mod tests {
             energy: 200_000,
             hits: 3,
             last_damage: 5.0,
+            infused: 0,
         });
         assert_eq!(
             line,
             "Shield Projector at 10 100 10: composed 27 cells, generic, active, 3 hits x 5.0, \
-             200000/200000 FE"
+             200000/200000 FE, infusion 0"
         );
+    }
+
+    #[test]
+    fn the_shield_readout_names_its_infusion_factor() {
+        // The projector's own saved level over the jar's 256 cap, in the
+        // Builder's format: 128 is the half-infused factor the spike path reads.
+        let line = shield_line(&ShieldStatus {
+            at: [1, 2, 3],
+            mode: ShieldMode::Generic,
+            cells: 27,
+            active: true,
+            energy: 250,
+            hits: 2,
+            last_damage: 6.25,
+            infused: 128,
+        });
+        assert!(line.ends_with(", infusion 0.5"), "line: {line}");
     }
 
     #[test]
@@ -5368,6 +6427,14 @@ mod tests {
     }
 
     #[test]
+    fn a_half_infused_chamber_cell_costs_the_jars_four_thirty_seven() {
+        // `(int)(500 x (4 - 0.5) / 4)` = 437, so one 27-cell pass is 11799 FE, not 13500.
+        assert_eq!(chamber_cost(0.5), 437);
+        assert_eq!(chamber_cost(0.5) * 27, 11_799);
+        assert_eq!(chamber_cost(0.0) * 27, 13_500);
+    }
+
+    #[test]
     fn source_to_dest_is_the_jars_rotate_then_offset() {
         assert_eq!(source_to_dest([3, 4, 5], [6, 0, 0]), [9, 4, 5]);
         assert_eq!(source_to_dest([3, 4, 5], [0, -2, 7]), [3, 2, 12]);
@@ -5395,22 +6462,107 @@ mod tests {
     }
 
     #[test]
+    fn a_support_marker_marks_the_empty_end_with_the_worst_status() {
+        // The jar's `makeSupportBlocks`: a marker goes into the empty end of a
+        // cell pair and carries the worse `isMovable` answer of the two ends.
+        let ok = SupportStatus::Ok;
+        let error = SupportStatus::Error;
+        assert_eq!(
+            chamber_support_marker(false, true, ok, ok),
+            Some(SupportMarker {
+                end: MarkerEnd::Destination,
+                status: ok,
+            })
+        );
+        assert_eq!(
+            chamber_support_marker(true, false, ok, ok),
+            Some(SupportMarker {
+                end: MarkerEnd::Source,
+                status: ok,
+            })
+        );
+        // A machine on the held end makes the marker in the empty end an error.
+        assert_eq!(
+            chamber_support_marker(false, true, error, ok),
+            Some(SupportMarker {
+                end: MarkerEnd::Destination,
+                status: error,
+            })
+        );
+        assert_eq!(
+            chamber_support_marker(true, false, ok, error),
+            Some(SupportMarker {
+                end: MarkerEnd::Source,
+                status: error,
+            })
+        );
+        // Both empty: nothing will change. Both held: neither end is the marker's.
+        assert_eq!(chamber_support_marker(true, true, ok, ok), None);
+        assert_eq!(chamber_support_marker(false, false, error, error), None);
+    }
+
+    #[test]
+    fn the_support_chain_is_the_connected_component_through_all_26_neighbours() {
+        let support = |p: [i32; 3]| {
+            matches!(
+                p,
+                [0, 0, 0] | [1, 0, 0] | [2, 0, 0] | [2, 1, 0] | [0, 0, 5] | [1, 0, 5]
+            )
+        };
+        let mut chain = support_chain([1, 0, 0], support);
+        chain.sort_unstable();
+        assert_eq!(chain, vec![[0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 1, 0]]);
+        // A corner (all three axes differ) connects as well as a face does.
+        let mut corner = support_chain([0, 0, 0], |p| matches!(p, [0, 0, 0] | [1, 1, 1]));
+        corner.sort_unstable();
+        assert_eq!(corner, vec![[0, 0, 0], [1, 1, 1]]);
+        // A chain two blocks away is a different component.
+        assert_eq!(support_chain([0, 0, 5], support).len(), 2);
+        // A position that is not a support block has no chain.
+        assert!(support_chain([9, 9, 9], support).is_empty());
+    }
+
+    #[test]
+    fn the_support_mode_words_are_the_jars_boolean() {
+        assert_eq!(parse_support_mode("on"), Some(true));
+        assert_eq!(parse_support_mode("off"), Some(false));
+        assert_eq!(parse_support_mode("true"), Some(true));
+        assert_eq!(parse_support_mode("false"), Some(false));
+        assert_eq!(parse_support_mode("maybe"), None);
+    }
+
+    #[test]
     fn copy_keeps_the_source_while_move_clears_it_and_swap_exchanges() {
-        let copy = chamber_plan(ChamberMode::Copy).expect("copy is carried");
+        let copy = chamber_plan(ChamberMode::Copy);
         assert!(!copy.clear_source);
         assert!(!copy.move_entities);
         assert!(!copy.swap);
-        let move_plan = chamber_plan(ChamberMode::Move).expect("move is carried");
+        assert!(!copy.store);
+        assert!(!copy.restore);
+        let move_plan = chamber_plan(ChamberMode::Move);
         assert!(move_plan.clear_source);
         assert!(move_plan.move_entities);
         assert!(!move_plan.swap);
-        let swap = chamber_plan(ChamberMode::Swap).expect("swap is carried");
+        let swap = chamber_plan(ChamberMode::Swap);
         assert!(!swap.clear_source);
         assert!(swap.move_entities);
         assert!(swap.swap);
-        // No destination-side repository in this package: the two GUI-only modes are refused.
-        assert_eq!(chamber_plan(ChamberMode::Back), None);
-        assert_eq!(chamber_plan(ChamberMode::Collect), None);
+    }
+
+    #[test]
+    fn collect_stores_the_source_and_back_restores_it() {
+        // The two modes slice 12 refused: Collect stores the source volume in the
+        // controller's repository and clears it; Back writes the repository back.
+        let collect = chamber_plan(ChamberMode::Collect);
+        assert!(collect.store, "collect stores the source");
+        assert!(collect.clear_source, "collect clears what it stored");
+        assert!(!collect.restore);
+        assert!(!collect.swap);
+        let back = chamber_plan(ChamberMode::Back);
+        assert!(back.restore, "back restores the store");
+        assert!(!back.store);
+        assert!(!back.clear_source, "back does not clear the source");
+        assert!(!back.swap);
     }
 
     #[test]
@@ -5422,12 +6574,101 @@ mod tests {
             offset: [6, 0, 0],
             energy: 986_500,
             acted: 27,
+            infused: 0,
         });
         assert_eq!(
             line,
             "Space Chamber Controller at 10 101 12: Move mode, 27 cells, offset 6 0 0, \
-             27 acted, 986500 FE"
+             27 acted, 986500 FE, infusion 0"
         );
+    }
+
+    #[test]
+    fn the_chamber_readout_names_its_infusion_factor() {
+        let line = chamber_line(&ChamberStatus {
+            at: [10, 101, 12],
+            mode: ChamberMode::Move,
+            cells: 27,
+            offset: [6, 0, 0],
+            energy: 986_500,
+            acted: 27,
+            infused: 128,
+        });
+        assert!(
+            line.ends_with(", infusion 0.5"),
+            "the infused chamber readout must name its factor: {line}"
+        );
+    }
+
+    #[test]
+    fn the_collect_and_back_readouts_name_their_counts() {
+        // The readout the in-game assertion parses: Collect stores, Back restores,
+        // and both name the count in the mode's own word instead of `acted`.
+        let status = |mode| ChamberStatus {
+            at: [10, 101, 12],
+            mode,
+            cells: 27,
+            offset: [6, 0, 0],
+            energy: 86_500,
+            acted: 27,
+            infused: 0,
+        };
+        let collect = chamber_line(&status(ChamberMode::Collect));
+        assert!(
+            collect.contains("Collect mode, 27 cells, 27 stored"),
+            "collect line: {collect}"
+        );
+        let back = chamber_line(&status(ChamberMode::Back));
+        assert!(
+            back.contains("Back mode, 27 cells, 27 restored"),
+            "back line: {back}"
+        );
+        assert_eq!(ChamberMode::Collect.count_word(), "stored");
+        assert_eq!(ChamberMode::Back.count_word(), "restored");
+        assert_eq!(ChamberMode::Move.count_word(), "acted");
+    }
+
+    #[test]
+    fn the_entity_mode_gates_the_chambers_entity_move() {
+        // The jar's default flag is off (`BuilderData.DEFAULT_FLAGS`: entityMode
+        // false), so no mode carries an entity until the mode is turned on.
+        let off = |mode: ChamberMode| chamber_entity_move(mode, false);
+        let on = |mode: ChamberMode| chamber_entity_move(mode, true);
+        for mode in [
+            ChamberMode::Copy,
+            ChamberMode::Move,
+            ChamberMode::Swap,
+            ChamberMode::Back,
+            ChamberMode::Collect,
+        ] {
+            assert_eq!(
+                off(mode),
+                EntityMove::None,
+                "{mode:?} carries an entity with the entity mode off"
+            );
+        }
+        assert_eq!(on(ChamberMode::Move), EntityMove::Forward);
+        assert_eq!(on(ChamberMode::Swap), EntityMove::Swap);
+        // Copy has no entity call in its jar branch, and Back's `swapEntities` is not
+        // carried: this port's Back restores a store that holds no entities.
+        assert_eq!(on(ChamberMode::Copy), EntityMove::None);
+        assert_eq!(on(ChamberMode::Back), EntityMove::None);
+        assert_eq!(on(ChamberMode::Collect), EntityMove::None);
+        assert_eq!(parse_entity_mode("on"), Some(true));
+        assert_eq!(parse_entity_mode("off"), Some(false));
+        assert_eq!(parse_entity_mode("true"), Some(true));
+        assert_eq!(parse_entity_mode("false"), Some(false));
+        assert_eq!(parse_entity_mode("maybe"), None);
+    }
+
+    #[test]
+    fn a_chamber_cell_is_ok_or_unmovable() {
+        // `isMovable` -> `BlockInformation.getBlockLevel`: the jar's default is OK
+        // for an ordinary block (and for air), and only a machine the pass must
+        // not move is an error. The classifier never answers `warn`, as the
+        // jar's never does - the value exists for `max` and the blockstate.
+        assert_eq!(chamber_cell_support(false), SupportStatus::Ok);
+        assert_eq!(chamber_cell_support(true), SupportStatus::Error);
     }
 
     // --- composer / projector / scanner (0.2.13, gap 6) --------------------
@@ -6199,6 +7440,301 @@ mod tests {
             projector_sound_volume(true),
             projector_sound_volume(false),
             "the toggle must select between the jar volume and silence"
+        );
+    }
+
+    #[test]
+    fn the_cell_draw_selector_follows_the_jars_render_block_models_branch() {
+        // The jar's renderShapeInWorld branch: renderBlockModels on draws the
+        // block model for every cell (a ghost/scan cell's own block, else the
+        // dummy SUPPORT state every palette-0 cell decodes to); off draws
+        // every cell's tinted plane (the MapColor colour since the id-to-RGB
+        // read landed, COL_DEFAULT for palette 0).
+        assert_eq!(
+            projector_cell_draw(false),
+            ProjectorCellDraw::Plane,
+            "off: tinted planes, plain and ghost cells alike"
+        );
+        assert_eq!(
+            projector_cell_draw(true),
+            ProjectorCellDraw::Model,
+            "on: every cell's block model"
+        );
+    }
+
+    #[test]
+    fn a_map_pixel_packs_the_colour_id_and_its_shade() {
+        // `MapColor.getColorFromPackedId` reads the upper 6 bits as the
+        // palette id and the lower 2 as the shade index.
+        assert_eq!(map_pixel(0, 0), 0);
+        assert_eq!(map_pixel(1, 2), 6, "grass base shade: (1 << 2) | 2");
+        assert_eq!(
+            map_pixel(11, MAP_COLOUR_BASE_SHADE),
+            46,
+            "stone: (11 << 2) | 2"
+        );
+        assert_eq!(map_pixel(61, 3), 247, "the last id, the darkest shade");
+        assert_eq!(map_pixel(4, 6), 18, "a shade above 3 wraps in its two bits");
+    }
+
+    #[test]
+    fn a_map_colour_decodes_its_rgba_bytes_over_255() {
+        // The id-to-RGB read: `MapColor.col` bytes over 255, the float
+        // `ShapeBlockInfo.getColor` tints a plane with.
+        assert_eq!(
+            projector_map_colour([127, 178, 56, 255]),
+            [127.0 / 255.0, 178.0 / 255.0, 56.0 / 255.0],
+            "grass 0x7FB238"
+        );
+        assert_eq!(projector_map_colour([0, 0, 0, 0]), [0.0, 0.0, 0.0]);
+        assert_eq!(
+            projector_map_colour([112, 112, 112, 255]),
+            [112.0 / 255.0; 3],
+            "stone 0x707070"
+        );
+    }
+
+    #[test]
+    fn the_jars_clamp_replaces_only_channels_that_overshoot() {
+        // `ShapeBlockInfo.getColor`: per channel, `c * 1.2 > 1.0` -> 0.825.
+        assert_eq!(
+            projector_colour_clamp([1.0, 0.5, 0.9]),
+            [0.825, 0.5, 0.825],
+            "0.9 * 1.2 = 1.08 overshoots; 0.5 * 1.2 = 0.6 does not"
+        );
+        assert_eq!(
+            projector_colour_clamp(PROJECTOR_COLOUR_LAVA),
+            PROJECTOR_COLOUR_LAVA,
+            "lava's 0.831 * 1.2 = 0.998 stays"
+        );
+        assert_eq!(
+            projector_colour_clamp(PROJECTOR_DEFAULT_COLOUR),
+            PROJECTOR_DEFAULT_COLOUR,
+            "COL_DEFAULT passes unchanged"
+        );
+    }
+
+    #[test]
+    fn the_block_colour_rule_is_the_jars_identity_overrides_then_map_colour() {
+        // Block identity overrides first: lava, the three nether-brick
+        // blocks, then this package's support block back to COL_DEFAULT.
+        assert_eq!(
+            projector_block_colour(Some("minecraft:lava"), Some([1, 2, 3, 255])),
+            PROJECTOR_COLOUR_LAVA
+        );
+        for id in [
+            "minecraft:nether_bricks",
+            "minecraft:nether_brick_fence",
+            "minecraft:nether_brick_stairs",
+        ] {
+            assert_eq!(
+                projector_block_colour(Some(id), Some([1, 2, 3, 255])),
+                PROJECTOR_COLOUR_NETHERBRICK,
+                "{id} keeps the jar's nether-brick constant"
+            );
+        }
+        assert_eq!(
+            projector_block_colour(Some("rftoolsbuilder:support"), Some([255, 0, 0, 255])),
+            PROJECTOR_DEFAULT_COLOUR,
+            "the jar special-cases its SUPPORT block"
+        );
+        // Everything else is the block's MapColor, clamped.
+        assert_eq!(
+            projector_block_colour(Some("minecraft:grass_block"), Some([127, 178, 56, 255])),
+            [127.0 / 255.0, 178.0 / 255.0, 56.0 / 255.0]
+        );
+        // A palette-0 cell (no block) is COL_DEFAULT, and so is an
+        // unresolvable state: the jar's setup path leaves it palette 0.
+        assert_eq!(projector_block_colour(None, None), PROJECTOR_DEFAULT_COLOUR);
+        assert_eq!(
+            projector_block_colour(Some("minecraft:stone"), None),
+            PROJECTOR_DEFAULT_COLOUR
+        );
+        // Pure red is the clamp's visible case: 1.0 -> 0.825 -> 0xD20000.
+        let red = projector_block_colour(Some("minecraft:redstone_block"), Some([255, 0, 0, 255]));
+        assert_eq!(red, [0.825, 0.0, 0.0]);
+        assert_eq!(projector_tint(red), 0x00D2_0000);
+    }
+
+    #[test]
+    fn a_plane_greyscales_its_map_colour_when_the_toggle_is_on() {
+        let grass = Some("minecraft:grass_block");
+        let rgba = Some([127, 178, 56, 255]);
+        let colour = projector_plane_colour(grass, rgba, false);
+        assert_eq!(colour, [127.0 / 255.0, 178.0 / 255.0, 56.0 / 255.0]);
+        let grey = projector_plane_colour(grass, rgba, true);
+        let lum = 0.21 * (127.0 / 255.0) + 0.72 * (178.0 / 255.0) + 0.07 * (56.0 / 255.0);
+        assert_eq!(grey, [lum; 3], "the jar's luminance on every channel");
+        assert!(
+            (grey[0] - 0.622_5).abs() < 0.001,
+            "grass greys to 0.6225, got {}",
+            grey[0]
+        );
+        assert_eq!(
+            projector_plane_colour(None, None, false),
+            PROJECTOR_DEFAULT_COLOUR
+        );
+        assert_eq!(
+            projector_plane_tint_for(None, None, false),
+            PROJECTOR_DEFAULT_TINT
+        );
+    }
+
+    #[test]
+    fn the_rgb_readout_names_the_state_id_rgba_and_clamped_tint() {
+        assert_eq!(
+            map_colour_line("minecraft:grass_block", 1, [127, 178, 56, 255]),
+            "minecraft:grass_block: map colour 1, rgba 7fb238ff, tint 7fb238"
+        );
+        assert_eq!(
+            map_colour_line("minecraft:redstone_block", 4, [255, 0, 0, 255]),
+            "minecraft:redstone_block: map colour 4, rgba ff0000ff, tint d20000"
+        );
+    }
+
+    #[test]
+    fn the_card_screen_cycles_every_shape_in_order_and_wraps() {
+        let mut edit = CardEdit::of(Card::default());
+        assert_eq!(edit.shape, Shape::Box, "a fresh card starts on the box");
+        let mut seen = vec![edit.shape];
+        for _ in 1..Shape::ALL.len() {
+            seen.push(edit.next_shape());
+        }
+        assert_eq!(seen, Shape::ALL.to_vec(), "every shape, in order");
+        assert_eq!(edit.next_shape(), Shape::Box, "the cycle wraps");
+    }
+
+    #[test]
+    fn the_card_screen_toggles_between_solid_and_hollow() {
+        let mut edit = CardEdit::of(Card::default());
+        assert!(edit.solid, "the jar's default is solid");
+        assert!(!edit.toggle_solid());
+        assert!(!edit.solid);
+        assert!(edit.toggle_solid());
+        assert!(edit.solid);
+    }
+
+    #[test]
+    fn a_card_edit_round_trips_through_its_wire_text() {
+        let edit = CardEdit {
+            shape: Shape::Torus,
+            solid: false,
+            dimension: [7, 3, 11],
+            offset: [-4, 2, 9],
+        };
+        assert_eq!(CardEdit::decode(&edit.encode()), Some(edit));
+        assert_eq!(CardEdit::decode("not a card"), None);
+        let solid = CardEdit {
+            solid: true,
+            ..edit
+        };
+        assert_eq!(CardEdit::decode("Torus|1|7 3 11|-4 2 9"), Some(solid));
+        // The solid flag is exactly 0 or 1, and a vector is exactly three numbers.
+        assert_eq!(CardEdit::decode("Torus|2|7 3 11|-4 2 9"), None);
+        assert_eq!(CardEdit::decode("Torus|0|7 3|-4 2 9"), None);
+    }
+
+    #[test]
+    fn a_card_edit_keeps_the_type_void_list_and_turn() {
+        let mut card = Card {
+            kind: CardKind::Quarry(Quarry::ALL[1]),
+            tag_matching: true,
+            ..Card::default()
+        };
+        card.modifier = Modifier {
+            rotation: Rotation::Y,
+            flip_y: true,
+        };
+        let kind = card.kind;
+        let modifier = card.modifier;
+        let edit = CardEdit {
+            shape: Shape::Sphere,
+            solid: false,
+            dimension: [3, 3, 3],
+            offset: [1, 2, 3],
+        };
+        edit.apply_to(&mut card)
+            .expect("a 3x3x3 sphere is a valid card");
+        assert_eq!(card.shape, Shape::Sphere);
+        assert!(!card.solid);
+        assert_eq!(card.dimension, [3, 3, 3]);
+        assert_eq!(card.offset, [1, 2, 3]);
+        assert_eq!(card.kind, kind);
+        assert!(card.tag_matching);
+        assert_eq!(card.modifier, modifier);
+    }
+
+    #[test]
+    fn a_card_edit_refuses_a_box_over_the_cards_limit() {
+        let mut card = Card::default();
+        let edit = CardEdit {
+            shape: Shape::Box,
+            solid: true,
+            dimension: [512, 512, 512],
+            offset: [0, 0, 0],
+        };
+        assert_eq!(
+            edit.apply_to(&mut card),
+            Err(CardError::TooLarge {
+                cells: 134_217_728,
+                limit: MAX_CARD_CELLS,
+            })
+        );
+        assert_eq!(card, Card::default(), "a refused edit writes nothing");
+    }
+
+    #[test]
+    fn the_card_screen_parses_and_clamps_its_fields() {
+        assert_eq!(parse_dimension(" 5 7 9 "), Some([5, 7, 9]));
+        assert_eq!(parse_dimension("999 0 -3"), Some([MAX_DIMENSION, 0, 0]));
+        assert_eq!(parse_dimension("5 5"), None, "two numbers");
+        assert_eq!(parse_dimension("5 5 5 5"), None, "four numbers");
+        assert_eq!(parse_dimension("5 x 5"), None, "a word");
+        assert_eq!(parse_dimension(""), None);
+        assert_eq!(parse_offset("-999 0 0"), Some([-MAX_OFFSET, 0, 0]));
+        assert_eq!(parse_offset("999 0 0"), Some([MAX_OFFSET, 0, 0]));
+        assert_eq!(parse_offset("1 2"), None, "two numbers");
+        assert_eq!(parse_offset(""), None);
+    }
+
+    #[test]
+    fn the_card_screen_summary_names_shape_solidity_size_and_offset() {
+        let edit = CardEdit {
+            shape: Shape::Sphere,
+            solid: false,
+            dimension: [3, 5, 7],
+            offset: [1, -2, 3],
+        };
+        assert_eq!(edit.summary(), "Sphere (Hollow) 3x5x7 offset 1 -2 3");
+    }
+
+    // --- fake-player placement (slice 33) --------------------------------
+
+    #[test]
+    fn the_fake_actors_uuid_is_stable_and_differs_from_the_ticket_owner() {
+        assert_eq!(fake_actor_uuid([1, 2, 3]), fake_actor_uuid([1, 2, 3]));
+        assert_ne!(fake_actor_uuid([1, 2, 3]), fake_actor_uuid([1, 2, 4]));
+        assert_ne!(
+            fake_actor_uuid([1, 2, 3]),
+            ticket_owner([1, 2, 3]),
+            "the actor and the chunk ticket are different owners"
+        );
+        assert!((1..=16).contains(&FAKE_ACTOR_NAME.len()));
+        assert!(FAKE_ACTOR_NAME.chars().all(|c| c.is_ascii_graphic()));
+    }
+
+    #[test]
+    fn a_player_turn_write_is_charged_and_a_refusal_falls_back() {
+        assert_eq!(place_result(PlayerPlace::Written), PlaceResult::Placed);
+        assert_eq!(place_result(PlayerPlace::Refused), PlaceResult::Fallback);
+    }
+
+    #[test]
+    fn an_unchanged_cell_gives_the_item_back() {
+        assert_eq!(
+            place_result(PlayerPlace::Unchanged),
+            PlaceResult::Lost,
+            "the cell already held the state: the extracted item goes back"
         );
     }
 }
