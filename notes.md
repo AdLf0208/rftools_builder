@@ -281,12 +281,12 @@ difference from the artifact.
    carried, so the endless loop would have no way to be turned off.
 2. **Messages go to the action bar**, not chat (`Logging.message` upstream), so
    the two-corner authoring does not spam chat. Same words.
-3. **No fake player.** Upstream places through `FakePlayerGetter` and runs the
-   block's `setPlacedBy` and place sound; the SDK has no fake player, so the port
-   writes the block's default state with `Level.set_block` (neighbours and
-   clients updated) and plays the state's place sound. A block that does work in
-   `setPlacedBy` (a bed's other half, a door's top) therefore appears only half
-   placed — recorded as a gap, not silently.
+3. ~~**No fake player.**~~ **Carried 2026-12-19 (slice 33, 0.2.28):** the Builder
+   places through a fake actor's player-turn `place_block`, so the block's own
+   `setPlacedBy` runs and a bed gets its head. What stays different: the state
+   written is the block's default (no player-facing placement state), and the
+   pin's `place_block` contract runs no placement checks, item use or sound.
+   Upstream still places through `FakePlayerGetter`; the actor is the same idea.
 4. **The card's turn and mirror** (`rotation`, `flipY`) are the jar's
    *composition* transform (`FormulaComposition.isInside`): upstream applies them
    to composer children only, so on a standalone card they are inert. The port
@@ -296,10 +296,14 @@ difference from the artifact.
    jar's. Documented as an extension, not fidelity.
 5. **The Builder's container has one slot** (the card), not two: the filter
    module is not carried.
-6. **Energy is now charged (slice 6), but as a flat base cost.** Upstream's
-   `getEnergyForBlock` also multiplies by block hardness and the infusion factor;
-   this port charges the config base (and applies the jar's `(3 - factor)/3`
-   multiplier at factor 0, i.e. 1). Recorded in the slice-6 section.
+6. **Energy is charged from the card's `getRfNeeded()` base times the block's
+   hardness factor (slice 35) and the Builder's own infusion factor (slice 37).**
+   `handleSingleBlock` multiplies by `(int)((hardness + 1) × 2)` and then by
+   `(3 - infused) / 3`, where `infused` is the block entity's own level over 256;
+   the port reads the saved `infusable` int and does the same. The silk/fortune
+   quarry factors are carried (slice 36); the void card's base keeps the port's
+   slice-6 ruling (250 where the jar reads 150), and the infuser itself is not
+   carried (`blocked(is_infusable)`, slice 37).
 7. **`wait` is always on.** Upstream's `BuilderData.DEFAULT_FLAGS` has
    `wait = true`; the port has no GUI to turn it off, so it always waits at a
    cell it has no block for rather than skipping it.
@@ -1105,7 +1109,8 @@ tickets (`[17,16]` and `[17,-17]`, each released at pass end).
 | the infusion multiplier `(3 - factor)/3` at factor 0 | **tested** | unit `an_uninfused_builder_pays_the_full_cell_cost` (1.0 at 0, 0.0 at 3) |
 | the `not enough power` suspension | **tested** | in game `0 quarried, refused at …: not enough power` with `energy 0/1000000`, and `SELFTEST=energy` on the spend |
 | the readouts `/energy` and `/charge` | **tested** | both called through `ctl chat`, their parsed replies asserted (not the absence of an error) |
-| per-block hardness multiplier, silk/fortune cost factors, the infuser | **not ported** | flat config base costs; no infuser in this package (recorded above) |
+| per-block hardness multiplier, silk/fortune cost factors, the infusion factor | **tested** | slices 35/36 and 37: unit tests plus in-game spends 40500 / 826200 / 121500 / 81000 / 33750 |
+| the infuser itself | **`blocked(is_infusable)`** | the sibling `rftoolsbase` owns `rftoolsbase:machine_infuser`, and its `is_infusable_item` accepts only its own item; no cross-mod API (`gate-infusion-7ec3f5b.log`, slice 37) |
 
 ### Ladder (0.2.6)
 
@@ -1918,6 +1923,16 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
    entity transport, the support-status rule, and `/chamber`, `/chambercharge`,
    `/chamberstatus`. The GUI node selection, `RotateMode` and fake-player
    placement stay out of scope (the slice-12 section records the differences).
+   **Collect/Back carried 2026-12-21 (slice 41, 0.2.35):** the controller's saved
+   repository holds the collected cells (state string + block-entity compound),
+   Collect stores the source volume and clears it, and Back writes it back; the
+   jar's own meanings (Collect gathers items/XP; Back swaps source and
+   destination; the world-data channel registry) are recorded differences in
+   the slice-41 section. **The entity modes and `isMovable` carried
+   2026-12-22 (slice 42, 0.2.36):** the saved `entityMode` flag gates
+   Move/Swap's entity transport, and a cell holding this package's chamber
+   controller refuses the pass as unmovable before it is paid for (the
+   slice-42 section records the differences). Support blocks remain out.
 6. ~~**Composer, projector and scanner**, hence `SHAPE_COMPOSITION` and
    `SHAPE_SCAN` shapes (`modules/scanner`).~~ **Carried 2026-12-12** (slice 18,
    0.2.18): the three blocks as block entities — the scanner walks the box its
@@ -1931,10 +1946,14 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
    and scan cards are unchanged and still replay through the Builder.
 7. **The GUI** and the mod's own networking (`client/Gui*`, `network/*`). **Container half
    carried 2026-12-12** (slice 17, 0.2.17): the Builder menu (card/filter slots, energy bar,
-   restart button) via `/rftoolsbuilder gui <pos>`. What remains is blocked per part in the
-   slice-17 section: no item-scoped screen hook for `GuiShapeCard` (the `screen` hook is
-   block-keyed), no toggle/choice/list widget kinds (`Widget` is `Button`/`TextField` only)
-   for the mover/shield/scanner lists, and no shape-preview renderer equivalent.
+   restart button) via `/rftoolsbuilder gui <pos>`. **Card screen carried 2026-12-18**
+   (slice 31, 0.2.27): the shape card's own mod screen (`ClientHost::mod_screen_open` from
+   the card's `use_item`), drawn and driven through the screen hooks with the mod-owned
+   `Widgets` (shape and solidity buttons, dimension/offset text fields, Apply) and written
+   back by a typed payload the server applies to the held stack. What remains: no
+   toggle/choice/list widget kinds (`Widget` is `Button`/`TextField` only) for the
+   mover/shield/scanner lists, no shape-preview renderer equivalent, and the jar's `fromTE`
+   path (editing the card in a Builder slot) is not carried.
 8. ~~**The liquid/pump cards** and fluid handling (`placeLiquidBlock`,
    `pumpBlock`, `consumeLiquid`).~~ **Carried 2026-11-24** (slice 9, 0.2.9): the
    `pump`/`pump_clear`/`liquid` card types, the Builder's own 64-bucket fluid tank
@@ -1953,11 +1972,34 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
     2026-11-24** (slice 6, 0.2.6): the Builder declares a `ModEnergyBuffer` with
     the jar's capacity/insert limits, stores the FE in the saved `energy` int,
     charges the config's flat per-cell base cost (500 build, 300 quarry,
-    250 void), and suspends with `not enough power` when it cannot pay. The
-    hardness multiplier, silk/fortune cost factors and the infuser itself stay
-    out of scope; `/rftoolsbuilder energy` reads the exact spend back.
-11. **`block_entity_set_placed_by` / `setPlacedBy`** — the pin has no fake
-    player, so a placed block's own placement hook does not run (deviation 3).
+    250 void), and suspends with `not enough power` when it cannot pay.
+    **The per-block hardness multiplier carried 2026-12-19 (slice 35, 0.2.29):**
+    a machine card's cost is multiplied by `(int)((hardness + 1) × 2)` (a fluid
+    block counting as 1.0) before the infusion multiplier, as
+    `handleSingleBlock` does; **the silk/fortune quarry factors carried
+    2026-12-19 (slice 36, 0.2.30):** `getRfNeeded()` is `builderRfPerQuarry` × 3.0
+    on a silk card and × 2.0 on a fortune card; **the Builder's own infusion
+    factor carried 2026-12-19 (slice 37, 0.2.31):** the saved `infusable` int
+    scales the cost by `(3 - factor) / 3` and the walk by `8 + factor × 20`
+    cells a tick, and the infuser that would set it is `blocked(is_infusable)`
+    (the sibling owns it and accepts only its own item). `/rftoolsbuilder
+    energy` reads the exact spend back. **The shield projector's own infusion
+    factor carried 2026-12-19 (slice 38, 0.2.32):** its saved `infusable` int
+    scales a spike's cost by `(4 - factor) / 4` and its damage by
+    `1 + factor / 2`, and `/rftoolsbuilder shieldstatus` prints the factor.
+    **The mover controller's own infusion factor carried 2026-12-19 (slice 39,
+    0.2.33):** its saved `infusable` int scales the FE a move by
+    `(2 - factor) / 2` (750 at 128 of 256), and `/rftoolsbuilder moverstatus`
+    on the controller prints the fee and the factor. **The space chamber
+    controller's infused level carried 2026-12-20 (slice 40, 0.2.34):** its
+    saved `infusable` int scales a pass by `(int)(500 x (4 - factor) / 4)` a
+    cell (437 at 128 of 256, so 11799 for 27 cells), and `/chamberstatus`
+    prints `infusion <factor>`. This line is now fully carried.
+11. ~~**`block_entity_set_placed_by` / `setPlacedBy`**~~ **Carried 2026-12-19**
+    (slice 33, 0.2.28): the Builder writes each cell in a fake actor's turn with
+    `PlayerRef::place_block`, so the placed block's own `setPlacedBy` runs (a bed's
+    head). `ServerHost::fake_player` exists at this pin; the use-on route was
+    measured and does not run it (see the slice-33 section).
 12. ~~**Chunk loading**~~. **Carried 2026-11-24** (slice 5, 0.2.5): the Builder
     registers its own ticket controller, force-loads the unloaded chunk its quarry
     is working on (`chunkLoad` → `set_mod_forced`), releases the ticket when the pass
@@ -5041,3 +5083,2297 @@ and spawn protection (still `blocked(no mayInteract handle at 11cd443)`)
 stay next-pin only. Publishing stays the orchestrator's (`Update
 rftoolsbuilder 0.2.25` appended to PR #1827); this slice made no
 registry/PR API call.
+
+## Slice 28 (0.2.26, 2026-12-14) — the projector render-models toggle + the support block
+
+The family this slice answers, verbatim from slice 27's *Next slice* (the
+last slice-18 toggle remainder): *"scanline/grayscale/sound/auto-rotate/
+render-models toggle not ported"* — the render-models part, gated first
+per part before any edit. **0.2.26** (verified unused in the manifests;
+the registry entry's versions are the orchestrator's). Class `content`,
+tier `deep` as every slice. Pin `7ec3f5b` (slice 27 recut stands). Slot
+`status` first showed no orphan rftoolsbuilder lease to adopt. Full gate
+log: `../_shared/evidence/rftoolsbuilder-rendermodels/gate-rendermodels.log`
+(`javap -p -c` + upstream source @ `409049466` over
+`ProjectorTileEntity`/`ProjectorRenderer`/`ShapeRenderer`/`StatePalette`/
+`ShapeBlockInfo`/`PacketReturnShapeData`/`SupportBlock` in the
+1,054,376-B jar).
+
+### Gate first (per part, before any edit)
+
+| Part | Jar facts | Pin verdict at 7ec3f5b |
+|---|---|---|
+| Toggle field | `ProjectorTileEntity.renderBlockModels`, constructor default **false** (bytecode 93-95); saved `"render_models"` in both save paths, read unguarded (`getBoolean`) in both loads → absent reads false | **PASS** — a `bool` in `ProjState` + NBT key `"render_models"` (slices 24/25/27 shape) |
+| Toggle submit path | GUI `PARAM_RENDERMODELS` = `Key<Boolean>("render_models")`; `applySettings` sets the field **and calls `refreshProjectionData()`** (the GRAY arm's shape; contrast sound slice 27 / scanline slice 26, which do not refresh). No opcode | **PASS by command** — `/rftoolsbuilder projector <pos> rendermodelson\|rendermodelsoff`; the jar's refresh re-requests shape data with the solid-optimisation flag flipped (`getShapeID`: `solid = renderBlockModels ? false : isSolid(card)`), which this port's all-cells enumeration already covers, so `hud_sync` is the refresh-equivalent here (deviation below) |
+| Consumption (branch) | `ProjectorRenderer.render` passes `te.isRenderBlockModels()` to `renderShapeInWorld`, which branches: on → `renderBlockModelsInWorld` (real `BakedModel`s via `ModelRenderCache`, `RenderShape.MODEL` only, grayscale ignored); off → `renderFacesInWorld` (`renderPlaneImmediate` tinted planes, grayscale applied) | **PASS (shape)** — `runtime::projector_cell_draw` is that branch per cell |
+| Consumption (plain cells) | Plain formulas' `getLastState()` is null → `StatePalette.alloc(null,-1)` → wire value 0 → client `decodePlane` substitutes `BuilderModule.SUPPORT.get().defaultBlockState()` (status=`ok`). `ShapeBlockInfo` colours that state `COL_DEFAULT` (the purple planes); in block-model mode its model is drawn | **PASS with new content** — the port registers `rftoolsbuilder:support_block` (below) and draws it for plain cells when on; grayscale correctly does not touch the model path |
+| Block-model submit | `event.draw.block(key, &[])` (already used for ghost/scan cells, slices 18/20) | **PASS (unchanged surface)** — scan branch untouched; ghost cells keep their own block in both modes |
+
+Deviations (recorded): (1) **No refresh lifecycle.** The jar's
+`refreshProjectionData()` bumps a counter forcing a shape-data re-request
+(and `getShapeID` flips the server's shell-optimisation flag). This port's
+submit enumerates all card cells from the synced saved state every frame,
+so `hud_sync` alone carries the toggle — the observable effect (planes ↔
+models at the same 27-cell readout) is the jar's. (2) **Scan cells** draw
+block models in both modes, as since slice 18 (the jar draws MapColor
+planes for scans in planes mode; the slice-22 map-colour table is still
+`blocked(...)`), so the toggle changes only plain/composition cells here,
+exactly as gated. (3) **No loot table / recipe for `support_block`** —
+the jar ships neither (verified in the jar listing); the block drops
+nothing, as upstream's does.
+
+### The support block (new content, jar-carried)
+
+`rftoolsbuilder:support_block` is registered (`data/.../horizon/block/support_block.json`
+on the `minecraft:stone` template, `status` enum `ok|warn|error` defaulting
+`ok`, non-occluding — `SupportBlock`'s `Properties.of().replaceable().noOcclusion()`)
+with the jar's blockstate variants, the three `supportblock_status*` models
+(parent `cube_all`, `render_type translucent`) and the three single-colour
+textures verbatim (MIT): ok = cyan (9,227,247,129), warn = yellow, error = red.
+Lang: `block`/`item.rftoolsbuilder.support_block` = "Support Block". It is
+not in any recipe (the jar has none) and has no loot table (above); it
+exists so the projector's dummy state has its real block to draw, which is
+also the block a player gives/places.
+
+### Red → green
+
+- **Red (unit):** `the_cell_draw_selector_follows_the_jars_render_block_models_branch`
+  (runtime) and `the_projector_render_models_toggle_defaults_off_and_round_trips`
+  (glue) written first failed to compile forwarded: `cannot find function
+  projector_cell_draw`, `cannot find type ProjectorCellDraw`, `no field
+  render_models on ProjState`, 12 errors, `TEST_EXIT:101`
+  (`red-rendermodels-compile.log`).
+- **Green:** `cargo test --offline` → `145 passed; 0 failed` (was 143;
+  `sdk-test.log`), clippy 0 warnings and fmt clean forwarded (one local
+  `rustfmt` apply for the import sort + one doc-comment reflow for
+  clippy's `doc_lazy_continuation` on the new submit paragraph, then
+  forwarded re-checks clean).
+
+### In game (0.2.26, bundle `native-7ec3f5b-0482b23fc56c`)
+
+Quoted from `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` — the
+slice-19 formula leg, extended in place after the slice-27 sound leg (same
+loaded plain card, same projector, same camera spot):
+
+```
+projector rendermodelsoff: Projector render models off
+projector renderoff status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector rendermodelson: Projector render models on
+projector rendermodeson status: Projector at 82 102 -71: projecting 27 cells, offset 4, scale 146, angle 0
+projector model pixels (planes off -> models on): {"width": 1280, "height": 720, "purple_off": 61721, "purple_on_in_bbox": 1890, "grey_on_in_bbox": 11456, "changed_in_bbox": 59831, "bbox": [535, 0, 1223, 225]}
+projector rendermodelsoff restore: Projector render models off
+```
+
+Parsed `projecting 27 cells` is byte-identical in both states; the purple
+planes collapse (61,721 → 1,890 survive, edge anti-aliasing) and 59,831
+bbox pixels change. Vision, by eye on this run's frames, each read-opened:
+`e2e-projector-models-off.png` shows the flat purple COL_DEFAULT volume
+top-centre over `Projector render models off` and the 27-cell readout;
+`e2e-projector-models-on.png` shows the same silhouette as translucent
+**cyan** support-block cubes (cell edges visible through the transparency)
+over `Projector render models on` and the same 27-cell readout — vision
+and parsed counts agree, and the cyan is exactly the status=`ok` texture
+the jar's dummy state carries. Neighbours in the same PASS run: scan 27,
+ghost 45 (purple face restored after rendermodelsoff — the ghost leg runs
+with the toggle back off), grayscale pixels `61721 → 1890` with 71,287
+grey, auto-rotate advancing with 27 cells, sound on/off replies,
+chargegate, quarry, void, replace. `e2e-projector-formula.png`,
+`e2e-projector-grey.png`, `e2e-projector-scan.png` and
+`e2e-projector-ghost.png` were likewise read-opened and agree with their
+parsed counts. One discarded attempt is recorded: the first final run hit
+the known grayscale sleeve flake (`9773 of 69604 purple pixels remain`,
+bbox to y=719; vision on the saved grey frame shows the volume correctly
+grey and the surviving purple is the player's sleeve — slices 26/27
+flake). The rerun passed with every assertion unchanged
+(`../_shared/evidence/rftoolsbuilder-rendermodels/e2e-package-greyflake1.log`).
+
+| leg | result | log |
+|---|---|---|
+| package | **`PASS`** + `EXIT:0` | `../_shared/evidence/rftoolsbuilder-e2e/e2e-package.log` |
+| `SELFTEST=rendermodels` | SELFTEST_ROW_PENDING | `../_shared/evidence/rftoolsbuilder-e2e/e2e-rendermodels-selftest.log` |
+| unmodded control | CONTROL_ROW_PENDING | `../_shared/evidence/rftoolsbuilder-e2e/e2e-control.log` |
+| chunk load (re-run on final bytes) | CHUNKLOAD_ROW_PENDING | `../_shared/evidence/rftoolsbuilder-e2e/e2e-chunkload.log` |
+
+**Coverage — the render-models family:**
+
+| family | status | proof |
+|---|---|---|
+| `renderBlockModels` field default off, saved `"render_models"` round-trip | **tested** | unit: `the_projector_render_models_toggle_defaults_off_and_round_trips` (absent=false, key byte, client tag); in game: off/on/off replies, status byte-identical |
+| Toggle submit (no opcode; GUI `PARAM_RENDERMODELS`, refresh arm) | **tested** (hud_sync refresh-equivalent, deviation 1) | in game: parsed `Projector render models on/off` replies at `projecting 27 cells`; `SELFTEST=rendermodels` EXIT:1 |
+| Planes → block-models branch (plain cells = dummy SUPPORT) | **tested** | unit: `projector_cell_draw` four-way table; in game: purple 61,721 → 1,890, 59,831 changed in bbox, cyan support-cube frame read by eye agreeing |
+| `support_block` registration (status enum, default ok, translucent models, lang) | **tested** | declared + carried assets; drawn in game above; given/placed path is the content registry's (same shape as every carried block) |
+| Ghost cells under rendermodels (own block wins) | **tested (unchanged surface)** | unit selector `(true,true)=Model`; in game ghost leg runs rendermodels-off restored (purple face) — the on-state ghost cell draws its ghost block by the same selector |
+| Scan cells under rendermodels | **tested (unchanged deviation)** | scan leg same-run 27 stone cells; port draws models in both modes (slice 18), jar planes-mode MapColor stays `blocked(MapColor id-to-RGB table)` |
+| Grayscale under rendermodels (ignored, jar path) | **tested (surface)** | selector: model branch never reaches `projector_plane_tint`; grey leg same-run green in planes mode |
+| scanline flash | **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 7ec3f5b)`** | slice 27 recheck stands; next-pin only |
+| Per-block MapColor planes | **blocked(MapColor id-to-RGB table)** | slice 22 verdict; next-pin recheck only |
+
+### Ladder (0.2.26)
+
+Queue state throughout: local slots saturated (5/5 running, 8–11 waiting
+at every check), so every compile step forwarded first (`BUILD_LOCAL`
+unset, bare `cargo horizon-mod` via PATH — check 798 API items `Made for
+7ec3f5b`, test 145, clippy, fmt, build ×2, file-check/fits all forwarded
+green; no scoped-local compile step needed). Scoped-local only for the
+bundle build and e2e legs after fresh forwarded failures of those exact
+steps logged in this slice (bundle exit 1 remote-missing-control; e2e
+exit 1 remote-missing-game), the bundle with
+`HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`
+(released 0.2.109 refuses the SDK `calls` kind). Evidence:
+`../_shared/evidence/rftoolsbuilder-rendermodels/` (gate, red, test,
+clippy, fmt, recipe-guard, check, build, build2, file-check-fits,
+verify-package, bundle/e2e forwarded attempts, greyflake log).
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| red (unit) | `cargo test --offline`, rendermodels tests first, forwarded | `cannot find function projector_cell_draw …`, 12 errors, `TEST_EXIT:101` | `red-rendermodels-compile.log` |
+| unit tests | `cargo test --offline` | `145 passed; 0 failed` (was 143) | `sdk-test.log` |
+| lints / formatting | `cargo clippy --all-targets --offline -- -D warnings`; `rustfmt --edition 2024 --check src/{lib,support,runtime}.rs` | exit 0, 0 warnings; clean, forwarded | `clippy.log`, `fmt.log` |
+| recipe guard | `python3 tools/check_recipes.py .` | `recipes PASS: 3 carried recipe files …` | `recipe-guard.log` |
+| SDK gate | `cargo horizon-mod check` | 798 API items, `Made for 7ec3f5b.`, exit 0, forwarded | `check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` ×2 | `CMP_IDENTICAL`, 190,355 B, sha256 `36a2bcc31701ab4f2bcf0904d6a8e73b6d7e8d9c9e5974920a6c0ff2c31f3ee7` | `build.log`, `build2.log` |
+| registry check + fits | `cargo horizon-mod check rftoolsbuilder.hmod`; `… fits … --build 7ec3f5b…` | `rftoolsbuilder 0.2.26 (native-mod, format native-1/7ec3f5b…/e59da90…, for 26.3)`, 190,355 B; `7ec3f5b  made for`, forwarded | `file-check-fits.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` | **1/1 verified**, exit 0 | `verify-package.log` |
+| game build | `bundle-game.sh` (scoped-local, pinbuilt launcher override; forwarded attempt logged) | `native-7ec3f5b-0482b23fc56c` | `bundle-local.log` |
+| in-game | package + rendermodels-selftest + chunkload + control legs | `PASS` + `EXIT:0`; rendermodels-selftest `EXIT:1` | `../rftoolsbuilder-e2e/*.log` |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict`, `check-e2e-logs.py … --strict` | exit 0, both (run after this section) | — |
+
+Changelog 0.2.26: the projector's render-models toggle is carried — a
+saved `renderBlockModels` bool (the jar's `"render_models"` key, default
+off) set by `/rftoolsbuilder projector <pos> rendermodelson|rendermodelsoff`;
+with it on, plain projector cells draw the dummy SUPPORT block's model
+(translucent cyan support cubes, palette-0's decoded state) instead of
+the COL_DEFAULT planes, at the same parsed cell count, and ghost/scan
+cells keep their own blocks. The `support_block` content (status enum,
+jar models/textures, lang) is registered for that draw. All five
+slice-18 projector toggles are now carried except scanline, which stays
+`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at
+7ec3f5b)`. Package: **190,355 B**, sha256
+`36a2bcc31701ab4f2bcf0904d6a8e73b6d7e8d9c9e5974920a6c0ff2c31f3ee7`
+(0.2.25 was 186,355 B `f31130c3…`).
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+## Next slice
+
+**Family:** the projector **scanline flash recheck at the next pin** — the
+campaign's blocked-recheck rule (a `blocked(...)` slice is re-checked at
+every new pin before other work), and now the last slice-18 toggle
+remainder. Gap line: slice 27's **`blocked(no additive-blend submit
+(BlockEntityDrawContext::set_blend) at 7ec3f5b)`** with the derived
+400 ms transient-flash rule (gate logs
+`../_shared/evidence/rftoolsbuilder-scanline/gate-scanline.log`,
+`../_shared/evidence/rftoolsbuilder-scanlinerecheck/gate-blend-7ec3f5b.log`).
+Gate first at the new pin: does `trait:BlockEntityDrawContext` or its host
+cube route gain a blend/alpha control (surface sweep + pin
+`native_draw_cube` read)? If present, pin the pure 400 ms flash-window
+rule (per-plane birth, refresh-trigger definition the port can honour) in
+`runtime` before glue, saved toggle default-on key `"scan"` (no refresh
+on apply), and prove it with a refresh-timed screenshot pair (parsed
+`projecting 27 cells` unchanged, bbox pixel count changing, both frames
+read-opened agreeing, `SELFTEST=scanline` EXIT:1) — **not** a steady
+on/off pair, which upstream renders identical. If still absent, record
+the recheck audit-only; the remaining families are then the slice-22
+**map-colour planes** (`blocked(MapColor id-to-RGB table)` — re-gate at
+the new pin: a MapColor id-to-RGB handle would unblock coloured/grey
+scan planes), the card screen (`GuiShapeCard`,
+`blocked(no item-scoped screen hook at 11cd443)`) and spawn protection
+(`blocked(no mayInteract handle at 11cd443)`), each fit for a pin-recheck
+slice in that order. Publishing stays the orchestrator's (`Update
+rftoolsbuilder 0.2.26` appended to the retained PR); this slice made no
+registry/PR API call.
+
+## Slice 29 (audit-only, no version, 2026-12-18) — the projector scanline blend recheck at 7ec3f5b
+
+The family this slice answers, verbatim from slice 28's *Next slice*: the projector **scanline
+flash recheck at the next pin** (the blocked-recheck rule), gap line slice 27's
+**`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 7ec3f5b)`** with the
+derived 400 ms flash rule (gate logs
+`../_shared/evidence/rftoolsbuilder-scanline/gate-scanline.log`,
+`../_shared/evidence/rftoolsbuilder-scanlinerecheck/gate-blend-7ec3f5b.log`). Class `content`,
+tier `deep`, as every slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (the campaign pin,
+unchanged since slice 27's recut). The jar is the same artefact slices 26/27 read:
+`rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Fresh gate sweep, read-only
+greps, no build: `../_shared/evidence/rftoolsbuilder-topup/gate-scanline-7ec3f5b-fresh.log`.
+
+### Gate first (per part, fresh at 7ec3f5b)
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `trait:BlockEntityDrawContext` methods | 25 methods (`animation_time … translate`), **no blend/alpha-named method** |
+| `set_blend` anywhere in the SDK crates or the pin's modding host | **0 hits** in both |
+| `cube`/`quad` tint | `0xRRGGBB` (no alpha), SDK docs `host/draw.rs` |
+| Host cube route (`native_draw_cube`, pin `native_block_entity_draw.rs`) | `force_translucent: false` at all four face sites; **0** `true` |
+| Additive pipeline alternative | unchanged: `pipeline_quads` + `PipelineBlend::Additive` + `register_render_pipelines` exist, still a WGSL world-draw renderer, not the BE submit |
+| Steady-state identity | the jar's own steady frames are pixel-identical (slice 26 derivation; jar unchanged), so a steady on/off pair still cannot be the assertion |
+
+Verdict: **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 7ec3f5b)`**
+stands. Audit-only: no code changed, no version taken, and the delivered package stays
+**0.2.26, 190,355 B, sha256 `36a2bcc31701ab4f2bcf0904d6a8e73b6d7e8d9c9e5974920a6c0ff2c31f3ee7`**
+(`verify-sdk-package.py` 1/1, package matches the tree). No `SELFTEST=scanline` leg exists:
+there is no scanline behaviour to invert in an audit-only slice (slice-26 precedent).
+
+### Neighbour families, probed in the same sweep (next-slice order)
+
+| Family | Probe | State |
+|---|---|---|
+| map-colour planes | `BlockStates::map_color` handle exists (`block_states.rs:150`); `MAP_COLORS` 0 hits in the SDK crates (the table is pin-side `horizon-items/src/blocks.rs:95`) | still `blocked(MapColor id-to-RGB table)`; the 7ec3f5b re-gate is the next slice |
+| card screen (`GuiShapeCard`) | `ItemPart` has no screen method | still `blocked(no item-scoped screen hook)` |
+| spawn protection | **new at 7ec3f5b**: `PlayerRef::may_interact` (`mod_api_generated_host.rs:4712`) and `ServerHost::fake_player` (`wire_guest_generated.rs:681`, `host/players.rs:26`) exist; the five RFTools jars reference `mayInteract` 0 times and rftoolsbuilder's `FakePlayerGetter` 4 times | not dispatched here: its own gate must decide whether a fake player at the Builder's owner uuid reproduces the jar's protection check, else the border-only predicate stays (no invented rule) |
+
+### Recorded: lint red on the delivered package (measured, not fixed here)
+
+The top-up attempt's hosted ladder (run 50197160908, groundbox) went red on clippy 1.99.1 only:
+`error: using chunks_exact with a constant chunk size` at `src/support.rs:3083`
+(`chunks_exact_to_as_chunks`, `-D warnings`); its 145 unit tests passed. The one-line fix
+(`edges.as_chunks::<2>().0`) is **not delivered**: an audit-only slice runs no hosted pipeline,
+so the package cannot be rebuilt, and the tree is kept byte-identical to the delivered 0.2.26
+package. The next hosted slice must apply that fix first (it will otherwise fail the ladder's
+clippy step). The harness edit that attempt made is adopted in half: `tools/e2e.sh` keeps the
+`fail_selftest()` helper (the hosted SELFTEST step greps `(selftest, must fail)`), and its
+absolute `CLONE`/`PORT` paths are reverted to `${CLONE:-$PWD}`/`${PORT:-$CLONE}` so the hosted
+runner's checkout layout works (`bash -n` clean; the three messages verified by invoking the
+function with `SELFTEST=0/1/grayscale`).
+
+### Ladder (audit-only: no build step, by design)
+
+| Step | Result | Log |
+|---|---|---|
+| unit / clippy / fmt / package / e2e | **not re-run**: no source or package byte changed; the delivered package is verified as built | (none) |
+| package gate | `verify-sdk-package.py rftoolsbuilder` → **1/1**, 190,355 B, sha256 `36a2bcc3…f3ee7`, runtime byte-identical, no packed `Cargo.lock` | stdout |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict` exit 0; `check-e2e-logs.py rftoolsbuilder --strict` exit 0 (`logs=6 ok=6`); `rftoolsbuilder-e2e --strict` exit 0 (`logs=42 ok=42`) | — |
+
+**Coverage — the scanline family (this slice):**
+
+| family | status | proof |
+|---|---|---|
+| `scanline` field default on, saved `"scan"` (contains-guarded load default true) | **PASS surface, idle** | slice 26/27 gate citations (jar unchanged, same sha256); no consumer shipped |
+| Toggle submit (no opcode; GUI `PARAM_SCAN`, no refresh on toggle) | **not carried** | behind the blocked effect; a flag alone renders nothing differently in steady state |
+| Flash consumption (400 ms additive duplicate after a plane refresh; steady-state identical) | **`blocked(no additive-blend submit (BlockEntityDrawContext::set_blend) at 7ec3f5b)`** | fresh sweep above: 25 trait methods, 0 `set_blend`, tint RGB, `force_translucent: false` ×4 |
+| `renderPlaneImmediate` row/darkening rule | **does not exist upstream** | slice 26 record (its booleans are `(grayscale, guiAlpha)`) |
+| sound / render-models toggles | **carried** (slices 27/28) | their own sections |
+| map-colour planes, card screen, spawn protection | **blocked / re-gate next** | the neighbour probe table above |
+| scan 27 / ghost 45 / grayscale / auto-rotate / chargegate / quarry / void / replace legs | **not re-run** | no bytes changed; the last green run on these bytes is slice 28's hosted-era local record |
+
+Visual: headless (no e2e leg ran this slice: no product byte changed and the scanline flash stays blocked at the pin, so there is nothing new to render), no frames, no visual claim
+
+CI: backend=none (no CI dispatch: evidence-only re-gate, no product change, so no ladder or e2e leg ran); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the slice-22 **map-colour planes re-gate at 7ec3f5b** — the next family in the
+recorded order (map-colour → card screen → spawn protection) and the first pin-recheck of the
+blocked map-colour verdict at the current pin (slice 22 measured it at `11cd443`). Gap lines:
+`blocked(MapColor id-to-RGB table)`, `blocked(no published-data read)`,
+`blocked(internals catalogue unavailable)` (slice-22 section). The fresh probe already shows
+`BlockStates::map_color` present and `MAP_COLORS` absent from the SDK crates, so the re-gate
+must re-run the full per-part sweep (the 17 `BlockStates::` handles, the prepared-data read,
+the internals catalogue, the texture-average rejection) before deciding. Exact in-game
+assertion if an id-to-RGB handle appears: slice 20's ghosted composition in the projector,
+parsed `projecting 45 cells` **and** a screenshot read by eye showing the ghost child's cells
+as flat stone-grey (0x707070) planes against the plain child's `COL_DEFAULT` planes;
+`SELFTEST=mapcolour` expecting the block-model draw to `EXIT:1`. If absent again, record the
+recheck audit-only and move to the card screen. Why it fits the tier: the same pure-rule +
+submit shape as slices 19–20. Beside it the card screen (`GuiShapeCard`, still
+`blocked(no item-scoped screen hook)`) and spawn protection (the `may_interact` +
+`fake_player` handles are new at 7ec3f5b, but no RFTools jar references `mayInteract`) each
+need their own gate. Publishing stays the orchestrator's (`Update rftoolsbuilder 0.2.26`
+appended to the retained PR); this slice made no registry/PR API call and changed no package
+bytes.
+
+## Slice 30 (audit-only, no version, 2026-12-18) — the map-colour planes re-gate at 7ec3f5b
+
+The family this slice answers, verbatim from slice 29's *Next slice*: the slice-22 **map-colour
+planes re-gate at 7ec3f5b** - the next family in the recorded order (map-colour -> card screen ->
+spawn protection) and the first pin-recheck of the blocked map-colour verdict (slice 22 measured
+it at `11cd443`). Gap lines: `blocked(MapColor id-to-RGB table)`, `blocked(no published-data
+read)`, `blocked(internals catalogue unavailable)`. Class `content`, tier `deep`, as every slice.
+Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (the campaign pin, unchanged since slice 27's
+recut); mixins `e59da90...`. The jar is the same artefact slices 26/27 read:
+`rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Fresh gate sweep,
+read-only greps, no build: `../_shared/evidence/rftoolsbuilder-topup/gate-mapcolour-7ec3f5b-fresh.log`.
+
+### Gate first (per part, fresh at 7ec3f5b)
+
+The jar rule is unchanged (slice 22 javap: `ShapeBlockInfo.getColor` = the state's
+`MapColor.col`/255 with lava / nether-brick / SUPPORT overrides and the per-channel x1.2 clamp;
+`COLOR_RED` only on the getMapColor exception; `COL_DEFAULT` for a null state).
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `BlockStates::` handles (all 17) | `replaceable destroy_speed explosion_resistance sound has_block_entity block_entity_type map_color definition matches states_of light_emission friction is_solid_render is_fire is_redstone_conductor requires_correct_tool is_correct_tool_for_drops` - **no RGB-valued handle**; `map_color` is still `Option<u8>`, "the state's `MapColor.id`, 0 for none" (`block_states.rs:150`, doc 148) |
+| `MAP_COLORS` in the SDK crates | **0 hits** (`grep -rn`). The table is pin-side `horizon-items/src/blocks.rs:95` (`pub const MAP_COLORS: [u32; 62]`; slice 22 saw line 94). Its pin consumers are not mod-reachable: the two `packed_rgba` helpers (`maps/mod.rs:709`, `minimap.rs:220`) are private and unlisted; the renderer struct field `map_color: Option<u32>` (`horizon-client-render/src/block_states.rs:83`, RGB) is not in `internals.json`; `mod_content.rs:1966` writes RGB into `gameplay-facts.json` at build time |
+| Mod dependency on the table's crate | `horizon-mod-api` deps at 7ec3f5b: vocab, runtime, core, macros, serde, serde_json, log, bytemuck, glam - **no `horizon-items`**; no port names `horizon-items`/`horizon-world` |
+| Prepared-data read | **`blocked(no published-data read)`**: the prepared root publishes per-state RGB (`gameplay-facts.json`; stone `0x707070`), but the only PathBuf methods are `instance_dir`/`world_dir`/`log_file` (`host/config.rs:97,206,214`), and the only file read, `resource(pack_type, identifier)` (`host/resources.rs:20`), reads resource-pack files by Identifier - `gameplay-facts.json` is build data at the prepared root, not a file in any assets/ or data/ pack |
+| Internals catalogue | **`blocked(MAP_COLORS not a declared internal; module entries refused)`**. CHANGED at 7ec3f5b: the channel mirror now carries `build-data.tar.xz` (2,254,532 B) with `internals.json` (35,210 entries) - at 11cd443 it was absent. But `MAP_COLORS` has **no entry** (0 in path or signature), and the listed `horizon_items::blocks` is `kind: "mod"`, which the launcher's `export_path` refuses: *"E_INTERNAL_PATH: ... cannot be re-exported as a declared internal; declare its types or free functions instead."* Declaring `horizon_items::blocks::MAP_COLORS` is `E_INTERNAL_MISSING`. `#[point]` markers in `horizon-items/src/blocks.rs`: 0. Ports declaring internals: none |
+| Texture-average tint (`sprite_pixels`) | **rejected** (re-measured, Pillow 13.0.0, prepared root): stone `0x7D7D7D` vs `0x707070`, grass `0x939393` **greyscale** vs green `0x7FB238`, dirt `0x866043` vs `0x976D4D`, sand `0xDBCFA3` vs `0xF7E9A3`. Raw sprite texels precede biome tint; grass proves it is a different rule |
+| Map pixel reads | packed ids only: pin `docs/native-mods.md:142` "Map reads return the 128 x 128 row-major color bytes..." (ids x4 + shade) |
+| `block_tint_color` (new published read) | returns vanilla `BlockColors` tint (biome blend): `None` for stone, biome green for grass - **not** the fixed `MapColor.col` |
+| `BlockTintSource` trait | a **mod supplies** its own block-model face colour; it cannot ask the game for `MapColor.col`, and it tints chunk meshing, not the projector's BE submit |
+| Lava / nether-brick constants + x1.2 clamp | expressible pure rules, **not carried**: reachable only inside the blocked tinted-plane branch (exact values in Slice 22) |
+| `renderBlockModels` default-off planes | same table, **`blocked(MapColor id-to-RGB table)`** |
+
+**Verdict: `blocked(MapColor id-to-RGB table)` stands at 7ec3f5b.** The internals part's reason
+sharpened (build data now present; the table is simply not a declared internal and a module cannot
+be declared) but no route to the 62 RGB values exists. Audit-only: no code changed, no version
+taken, no `SELFTEST=mapcolour` leg (there is no tint behaviour to invert), and the delivered
+package stays **0.2.26, 190,355 B, sha256
+`36a2bcc31701ab4f2bcf0904d6a8e73b6d7e8d9c9e5974920a6c0ff2c31f3ee7`**.
+
+### Neighbour families (next-slice order, not re-gated here)
+
+| Family | State |
+|---|---|
+| card screen (`GuiShapeCard`) | `blocked(no item-scoped screen hook)` - next slice |
+| spawn protection | `may_interact` + `fake_player` exist at 7ec3f5b, but the five RFTools jars reference `mayInteract` 0 times; needs its own gate |
+
+### Ladder (audit-only: no build step, by design)
+
+| Step | Result | Log |
+|---|---|---|
+| unit / clippy / fmt / package / e2e | **not re-run**: no source or package byte changed; the delivered package is verified as built | (none) |
+| package gate | `verify-sdk-package.py rftoolsbuilder` -> **1/1**, 190,355 B, sha256 `36a2bcc3...f3ee7`, runtime byte-identical, no packed `Cargo.lock` | stdout |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict` exit 0; `check-e2e-logs.py rftoolsbuilder --strict` exit 0 (`logs=6 ok=6`); `rftoolsbuilder-e2e --strict` exit 0 (`logs=42 ok=42`) | - |
+
+**Coverage - the map-colour family (this slice):**
+
+| family | status | proof |
+|---|---|---|
+| SUPPORT/default `COL_DEFAULT` planes | **tested** (unchanged) | slice 19; last green run quoted in Slice 28 |
+| state -> MapColor id | **PASS surface, idle** | 17-handle sweep: `map_color` returns the id only; no consumer until RGB exists |
+| `MapColor.col` tinted planes (ghost/scan/default-off) | **`blocked(MapColor id-to-RGB table)`** | gate log parts 2-6: no SDK table, no prepared-data read, no internals entry, texture average rejected |
+| lava / nether-brick constants, x1.2 clamp, `COLOR_RED` fallback | **not ported** (recorded exactly) | Slice 22 bytecode table; behind the blocked branch |
+| texture-average substitute | **rejected** | re-measured averages above |
+| map reads / `block_tint_color` / `BlockTintSource` alternatives | **probed, not equivalent** | packed ids; biome tint; mod-supplied colour |
+
+Visual: headless (no e2e leg ran this slice: no product byte changed and the map-colour tint stays blocked at the pin, so there is nothing new to render), no frames, no visual claim
+
+CI: backend=none (no CI dispatch: evidence-only re-gate, no product change, so no ladder or e2e leg ran); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the **card screen** (`GuiShapeCard`) re-gate at 7ec3f5b - the next family in the
+recorded order (map-colour -> card screen -> spawn protection). Gap line: slice 22's
+`blocked(no item-scoped screen hook at 11cd443)` (the `ItemPart` surface has no screen method;
+slice 29 re-probed it at 7ec3f5b: still none). Gate first: sweep `ItemPart`/`ItemStack` host
+methods and `docs/native-mods.md` screens at 7ec3f5b for an item-scoped screen opener (the jar's
+`GuiShapeCard` opens from the card item's `use`); if present, pin the pure card-GUI rule (shape
+buttons, text fields, the card component it writes) in `runtime` before glue, and prove it with a
+`ctl` leg - give the shape card, use it, assert `ctl screen` reports the card GUI, click a shape
+button, assert the card component's shape changed via `/rftoolsbuilder status` - plus
+`SELFTEST=cardscreen` expecting the old always-default action bar to `EXIT:1`. If absent again,
+record the recheck audit-only. Spawn protection (`may_interact` + `fake_player` exist at
+7ec3f5b, but no RFTools jar references `mayInteract`) needs its own gate after that. Publishing
+stays the orchestrator's (`Update rftoolsbuilder 0.2.26` appended to the retained PR); this
+slice made no registry/PR API call and changed no package bytes.
+
+## Slice 31 (0.2.27, 2026-12-18) — the shape card screen (`GuiShapeCard`)
+
+The family this slice answers, verbatim from slice 30's *Next slice*: the **card screen**
+(`GuiShapeCard`) re-gate at 7ec3f5b. Gap line: slice 22's
+`blocked(no item-scoped screen hook at 11cd443)` (slice 29 re-probed `ItemPart` at 7ec3f5b:
+still no screen method). Class `content`, tier `deep`, as every slice. Pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. The jar is the same artefact
+slices 26/27/29/30 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`, its `GuiShapeCard.class`
+present (23,285 B, 615 entries in all). Fresh gate sweep, read-only greps, no build:
+`../_shared/evidence/rftoolsbuilder-topup/gate-cardscreen-7ec3f5b-fresh.log`.
+
+### Gate first (per part, fresh at 7ec3f5b)
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `ItemPart` methods (46) | `item_subscribed tooltip predict use_on use_item hurt_enemy inventory_tick item_bar dispense_item tooltip_component tooltip_component_draw item_decorations use_duration use_animation on_use_tick release_using apply_enchantments can_equip can_fit_inside_container_items can_grindstone_repair can_perform_action contained_fluid crafting_remainder creator_mod_id damage_item empty_contents get_equip_sound highlight_tip is_combine_repairable is_not_replaceable_by_pick_action is_piglin_currency is_primary_item_for on_left_click_entity on_entity_swing item_interact_mob makes_piglins_neutral on_block_placed_by on_dropped_by_player on_entity_item_update on_item_use_first should_cause_block_break_reset should_cause_reequip_animation xp_repair_ratio` — **no screen/menu method** |
+| `ItemStack` methods | 37 (`as_nbt` … `to_saved_nbt`), **no screen/menu method** |
+| `docs/native-mods.md` screens | one `screen` mention (line 152, fog/underwater overlay preparation), **no screen API** |
+| The host route (this is the change from `11cd443`'s reasoning) | `ClientHost::mod_screen_open(&mut self, mod_id)` is stamped at 7ec3f5b (`host/screens.rs:77`, `#[access(WorldOnly)]`) and is reachable from `ItemPart::use_item`'s `HostSide::Client(&mut dyn ClientHost)` (`use_item` is Side: both; the pin's client use path dispatches the Part, `game/native_hooks/use_item_hand.rs`) |
+| Drawing the screen | `screen_render_post` gives `&dyn ClientHost` + `&mut dyn DrawContext`; `mod_api::client::widgets::{Widgets, Button, TextField}` is the mod-owned widget set (`DrawContext::widget_button`/`widget_text_field`), with `screen_mouse_button_pressed_pre`/`released_pre`/`key_pressed_pre`/`char_typed_pre` feeding it |
+| Writing the held stack | the client cannot write its own inventory (`PlayerRef::set_inventory_slot` needs `&mut dyn ServerHost`); the route is a typed payload: `queue_payload_to_server(&self, …)` is explicitly for shared screen hosts, `IPayloadContext::server_host()` gives the server host in the handler (Main thread default), and `held_card`/`write_held_card` already do the write |
+| Reading the card on the client | the held stack arrives in the `use_item` event (`event.stack`), so no client inventory read is needed |
+| `ctl` readback | `screen` (reports `mod` for a mod screen), `ui`, `click-at`, `type`, `use-item`, `key` are all in the pin's `horizon-ctl-commands.md` |
+
+So the item-scoped opener in the strict sense (a method on `ItemPart`) is still absent, but
+the item's use **can** open the mod's own screen and the edit can reach the server: the family
+is expressible at 7ec3f5b, unlike at `11cd443` where the route was only recorded as unproven.
+Implemented; the shape preview stays blocked (below).
+
+### What the port carries
+
+- **The pure rule** (`runtime::CardEdit`, `parse_dimension`, `parse_offset`): the card fields
+  the screen edits (shape, solid, dimension, offset), shape cycling in the jar's enum order
+  (wrapping), the solid toggle, the field parsers with the jar's clamps
+  (`0..=MAX_DIMENSION`, `-MAX_OFFSET..=MAX_OFFSET`), the validation (`MAX_CARD_CELLS`), the
+  one-line summary, and the wire text the client sends and the server reads.
+- **The screen** (`CardGui`): opened by `use_item` on the client (`mod_screen_open
+  ("rftoolsbuilder")`), the mod-owned `Widgets` group (shape button, solid button, dimension
+  and offset text fields, Apply), drawn in `screen_render_post`, and fed by the four screen
+  input pre hooks. Apply parses the fields, validates, encodes and queues the payload.
+- **The write-back**: `rftoolsbuilder:card` is a typed serverbound payload; its handler takes
+  the sending player and the server host from the payload context and writes the held card
+  (`held_card` → `CardEdit::apply_to` → `write_held_card`), the same path the commands use.
+- **The readout**: the card's changed shape is read through a Builder as before
+  (`/rftoolsbuilder status <pos>` after installing it).
+
+### Deviations (deliberate, recorded)
+
+1. **No shape preview.** The jar's `ShapeRenderer` draws a rotatable 3D preview inside
+   `GuiShapeCard`; the pin has no editable-shape preview renderer (`DrawContext::entity`/
+   `draw_scene` draw a scene), so it is not carried (the slice-17 gap, unchanged).
+2. **The text fields are the mod's own widgets**, not vanilla `EditBox`es registered by a
+   menu: they edit through `Widgets`, so `ctl ui` does not list them; `ctl screen` reports the
+   mod screen itself. The hosted leg proves the buttons and the card write; the field parsers
+   are unit-tested (`the_card_screen_parses_and_clamps_its_fields`).
+3. **The held card only.** The jar's `fromTE` path edits a card sitting in a Builder slot and
+   its networking packets (`PacketUpdateCardInPlayer`/`PacketUpdateCardInInventory`) are not
+   carried; one typed payload serves the in-hand path.
+4. **One mod screen.** A mod owns one screen id in this API, so the card screen and any future
+   mod screen share it; the state decides what is drawn.
+
+### Red → green (hosted)
+
+- **Red** (run `50277744781`, ladder failed, e2e skipped by the `needs: ladder` gate):
+  `fmt` EXIT:0; `cargo test` compiled the new tests against the missing rule:
+  `error[E0422]: cannot find struct, variant or union type `CardEdit` in this scope` and
+  `error[E0433]: cannot find type `CardEdit` in this scope`, 22 errors,
+  `error: could not compile `rftoolsbuilder` (lib test) due to 22 previous errors`, EXIT:101.
+  The first red attempt (`50274564043`) failed at fmt instead and is kept as the record of
+  why the tests are formatted exactly as rustfmt wants.
+- **Green** (run `50291536696`, ladder + e2e success): `152 passed; 0 failed` (was 145),
+  clippy EXIT:0, package built twice byte-identically.
+
+### In game (0.2.27, hosted)
+
+Quoted from run `50291536696`'s `e2e-human.log` (the full leg, all earlier phases green in
+the same run):
+
+```
+== CARD SCREEN: the shape card opens its own screen on use, and its shape button rewrites the card ==
+card screen: {"buttons":[{"enabled":true,"h":20.0,"label":"Shape: Box","w":140.0,"x":16.0,"y":32.0},{"enabled":true,"h":20.0,"label":"Solid: on","w":140.0,"x":16.0,"y":56.0},{"enabled":true,"h":20.0,"label":"Apply","w":68.0,"x":16.0,"y":128.0}],"screen":"mod"}
+card screen Builder: Builder at 52 101 -85: Top Dome (Solid) 5x5x5 offset 0 0 0, 51 cells, 0 placed, refused at 51 103 -86: no block to place (put one above or below the builder)
+PASS: …
+EXIT:0
+```
+
+The leg gives a card, uses it (the screen opens with the three buttons and `screen: mod`),
+clicks the shape button (Box -> Top Dome), clicks Apply (the payload writes the held card on
+the server), closes the screen with Escape, installs the card into a Builder and reads the
+new shape with `/rftoolsbuilder status`. The arena has no block for the Builder to place, so
+the readout stops at its first refusal – the phase asserts the card line, not a volume.
+
+Every assertion can fail: `SELFTEST=cardscreen` expects the card to stay on the jar's default
+`Box (Solid) 5x5x5` (the old always-default behaviour) and ends
+`FAIL: the shape button changed the card: expected the old always-default Box, read Builder at
+52 101 -85: Top Dome (Solid) 5x5x5 offset 0 0 0, … (selftest: must fail)` + `EXIT:1` (run
+`50295741320`, whose default leg is green in the same run). The generic `SELFTEST=1` leg also
+fails as required in run `50291536696` (`FAIL: built 24 cells, expected 25 (selftest, must fail)`
++ EXIT:1). A final re-run (`50302790981`, `SELFTEST=cardscreen`) repeated both legs green on
+byte-identical package bytes; `verify-sdk-package.py` cites it as the deployment provenance.
+
+`README.md` is packed in the `.hmod`, but `gh-slice.sh prepare` does not carry it to the test
+branch (its byte list is the manifest, `src/`, `assets/`, `data/`, `tools/`, `.cargo/`), so the
+tree README has to stay the published one for the package to match the tree. Its "not carried"
+list is stale beyond this slice (it predates the mover/shield/chamber/composer/projector/scanner
+carries); the card screen is documented in this file and in the manifest's description, and a
+README refresh belongs to a publisher-side update of the author repo, not to a slice.
+
+### Coverage — the card screen family
+
+| family | status | proof |
+|---|---|---|
+| the card's use opening its screen | **tested** | in game: `ctl screen` reports `screen: mod` with the shape/solid/apply buttons after `ctl use-item` |
+| the shape button | **tested** | unit: `the_card_screen_cycles_every_shape_in_order_and_wraps`; in game: Builder reads `Top Dome` where the default was `Box` |
+| the solid toggle | **tested** | unit: `the_card_screen_toggles_between_solid_and_hollow` |
+| the dimension/offset text fields | **unit-tested only** | `the_card_screen_parses_and_clamps_its_fields`; the fields are mod-owned widgets the hosted leg does not type into |
+| the card component write | **tested** | in game: the installed card's shape is the clicked one; `SELFTEST=cardscreen` exits 1 |
+| the wire round trip | **tested** | unit: `a_card_edit_round_trips_through_its_wire_text`, `a_card_edit_keeps_the_type_void_list_and_turn`, `a_card_edit_refuses_a_box_over_the_cards_limit` |
+| the summary line | **tested** | unit: `the_card_screen_summary_names_shape_solidity_size_and_offset` |
+| the jar's shape preview | **not carried** | deviation 1 |
+
+### Ladder (0.2.27, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `TEST_EXIT:101`, 22 errors naming `CardEdit` | run `50277744781` `unit.log` |
+| unit tests | `152 passed; 0 failed` | run `50291536696` `unit.log` |
+| lints | clippy EXIT:0 | `clippy.log` |
+| formatting | fmt EXIT:0 | `fmt.log` |
+| package x2 | `200,047 B`, sha256 `3d653c38…a36a0fea`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| in-game | `PASS` + `EXIT:0`; `SELFTEST=1` and `SELFTEST=cardscreen` `EXIT:1` | runs `50291536696`, `50295741320` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | deployed `package-deployed.txt` |
+
+The harness's frame-recipe checks are skipped on a single-package hosted game (no
+`rftoolsbase:machine_frame`); `tools/craft_check.py` prints the skip instead of failing, and
+the two-package local game still runs them positively. The HUD pixel counter now counts the
+HUD's exact opaque fill colour (`0xFFFF00FF`): the loose magenta range also matched other UI
+and read 18 of 27 cells where the bar shows 9 (measured on the hosted runner, fixed here).
+
+Visual: screenshots read-open 13 frame(s), sha256 ce1ced8c,2a21758a,49bace0b,9df4dab9,331e3809,e4f43d11,e2926707,4aa53f88,b559e07c,92ace593,14685849,d6a3fea3,56dbc627, verdict recorded (every frame agrees with its parsed assertion; the second green run's shots are byte-identical), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04, manual workflow_dispatch); single backend: no other backend tried (gh-slice route named groundbox fourth at 15/4 and sengi third at 36/8, both over capacity; groundbox's documented 60-min per-job cap is below this harness's expected e2e wall time, so the explicit GitHub-hosted runner was used, the same one the push-triggered runs used)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the **spawn-protection gate** at 7ec3f5b, the last family in the recorded order
+(map-colour -> card screen -> spawn protection). Gap lines: gap 2's review note
+("spawn protection is a recorded gap", `cell_protected` answers only the world border and the
+world's bounds) and slice 29/30's probe: `PlayerRef::may_interact` (`mod_api_generated_host.rs`)
+and `ServerHost::fake_player` (`wire_guest_generated.rs`, `host/players.rs`) exist at 7ec3f5b,
+but the five RFTools jars reference `mayInteract` 0 times while rftoolsbuilder's
+`FakePlayerGetter` is referenced 4 times. Gate first: whether a fake player at the Builder
+owner's uuid makes `mayInteract` answer the jar's spawn-protection refusal, or whether the
+border-only predicate stays (no invented rule). Exact in-game assertion if a handle appears:
+a quarry card over a cell inside the spawn-protection radius of a non-op player's Builder
+leaves that cell untouched and collects nothing, while the same cell outside it is quarried,
+with `SELFTEST=spawnprotect` expecting the protected cell to be broken and exiting 1.
+Why it fits the tier: one more predicate in the existing `cell_protected` glue, no new block,
+item, renderer or recipe. Beside it, the shape preview of the card screen stays blocked
+(no editable-shape preview renderer) and the jar's remaining widget-list GUIs stay blocked
+(`Widget` is `Button`/`TextField` only). Publishing stays the orchestrator's (`Update
+rftoolsbuilder 0.2.27`); this slice made no registry/PR API call.
+
+## Slice 32 (audit-only, no version, 2026-12-18) — the spawn-protection gate at 7ec3f5b
+
+The family this slice answers, verbatim from slice 31's *Next slice*: the **spawn-protection gate**
+at 7ec3f5b, the last family in the recorded order (map-colour -> card screen -> spawn protection).
+Gap lines: gap 2's review note ("spawn protection is a recorded gap", `cell_protected` answers only
+the world border and the world's bounds) and the slice-29/30 probe (`PlayerRef::may_interact` and
+`ServerHost::fake_player` exist at 7ec3f5b, the five RFTools jars reference `mayInteract` 0 times
+while rftoolsbuilder's `FakePlayerGetter` is referenced 4 times). Class `content`, tier `deep`, as
+every slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, mixins `e59da90...`. The jar is the same
+artefact slices 26/27 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Fresh gate sweep, read-only
+greps, no build: `../_shared/evidence/rftoolsbuilder-topup/gate-spawnprotect-7ec3f5b-fresh.log`
+(`gate-spawnprotect.sh` reproduces it).
+
+### Gate first (per part, fresh at 7ec3f5b)
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `PlayerRef::may_interact` | **exists**: `handle:PlayerRef::may_interact`, `mod_api_generated_host.rs:4712`; `hooks/notes.rs:1914` says it "checks spawn protection and the world border for the player" |
+| `ServerHost::fake_player` | **exists**: `host/players.rs:26` `fn fake_player(&mut self, level: LevelRef, uuid: u128, name: &str) -> Option<PlayerRef>`; it makes a connectionless guest (refused for the local player's uuid, an online guest's, or during a swap) |
+| the spawn-protection rule | `spawn_protection_for` (`game/network/lan_actions/packets.rs:17-24`) refuses only when **`is_dedicated_server()`** && radius > 0 && ops non-empty && the uuid is not op; the pin's own `interaction_query_applies_spawn_protection_and_the_border` sets `ExecutionRole::DedicatedServer` explicitly |
+| the e2e harness | **integrated server**: `tools/e2e.sh` launches a client (`ctl launch --game ... --world ...`), where `is_dedicated_server()` is false, so spawn protection never applies there |
+| the Builder owner uuid | **absent**: the saved `State` has no owner field; `runtime::ticket_owner` is position-derived and documented as "This port has no persistent owner UUID"; gap 11 (no `setPlacedBy`) records no placer |
+| the jar's spawn-protection refusal | **does not exist**: `mayInteract` appears in **0** class entries of all five RFTools jars; `ServerPlayerGameMode` **0**; `FakePlayerGetter` only in `BuilderTileEntity` and `ShieldProjectorTileEntity` (and rftoolsstorage's scanner), feeding `Tools.placeStackAt` (direct `BlockItem.place`/`Item.useOn`), `BlockState.getDrops` and the shield's item-in-hand path |
+| `Tools.placeStackAt` (mcjtylib, analysis only) | **0** `mayInteract` / `mayUseItemAt` / `Level.setBlock` calls: it builds a `BlockPlaceContext` and calls `BlockItem.place` / `Item.useOn` |
+| the fake player's identity | mcjtylib's `FakePlayerGetter.get()` builds `GameProfile(ownerUuid or nameUUIDFromBytes("rftools_builder"), name)` for `FakePlayerFactory` - "the Builder owner's uuid" is real upstream, and it is exactly the identity this port does not record |
+
+**Verdict: `blocked(no jar spawn-protection rule; no owner identity; integrated harness)`.**
+The pin can express a player-identity protection check (`may_interact`; `fake_player`;
+`perform_action`'s `UseOn` runs the game's `ServerPlayerGameMode.useItemOn` with reach and
+protection first), but the jar never consults it, the port has no owner uuid to give the fake
+player, and spawn protection is a dedicated-server rule the port's harness never runs. The
+border-only `cell_protected` predicate stays and no rule is invented. Audit-only: no code
+changed, no version taken, no `SELFTEST=spawnprotect` leg (there is no spawn-protection behaviour
+to invert), and the delivered package stays **0.2.27, 200,047 B, sha256
+`3d653c389ab95cc546c87df25438c7f81fc93cd4bf6b6322d7876c2fa36a0fea`**.
+
+### Coverage - the spawn-protection family (this slice)
+
+| family | status | proof |
+|---|---|---|
+| spawn protection in `cell_protected` | **`blocked(no jar spawn-protection rule; no owner identity; integrated harness)`** | the gate log: jar census `mayInteract 0` in all five jars, no owner field, `is_dedicated_server` false in the harness |
+| world border + world bounds in `cell_protected` | **tested** (earlier slice, unchanged) | the world-border quarry phase and `SELFTEST=protected` |
+| a fake player at the owner uuid performing a protected action | **not expressible today** | needs an owner record (gap 11) and a dedicated-server harness; `perform_action` would apply the protection if both existed |
+
+### Ladder (audit-only: no build step, by design)
+
+| Step | Result | Log |
+|---|---|---|
+| unit / clippy / fmt / package / e2e | **not re-run**: no source or package byte changed; the delivered package is verified as built | (none) |
+| package gate | `verify-sdk-package.py rftoolsbuilder` -> **1/1**, 200,047 B, sha256 `3d653c38...`, runtime byte-identical, no packed `Cargo.lock` | stdout |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict` exit 0; `check-e2e-logs.py rftoolsbuilder --strict` exit 0 (`logs=6 ok=6`); `rftoolsbuilder-e2e --strict` exit 0 (`logs=42 ok=42`) | - |
+
+Visual: headless (no e2e leg ran this slice: no product byte changed and spawn protection is blocked at the pin - no jar spawn-protection rule, no owner identity, an integrated-server harness - so there is nothing new to render), no frames, no visual claim
+
+CI: backend=none (no CI dispatch: evidence-only gate, no product change, so no ladder or e2e leg ran); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 33 (0.2.28, 2026-12-19) — fake-player placement: the block's own setPlacedBy
+
+The family this slice answers, verbatim from the brief's *Next slice*: the **Builder's
+fake-player placement (gap 11 / deviation 3)** at 7ec3f5b. In-game assertion: with a bed in
+the chest above a Builder, `ctl block` reads `part=foot` at the foot cell and `part=head` at
+the head cell (before this slice the head was air), with `SELFTEST=placedby` expecting the
+head to be air and exiting 1. Class `content`, tier `deep`, as every slice. Pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, launcher 0.2.110. The jar is the same
+artefact slices 26/27/29/30 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B. The plan is
+[`PLAN-0.2.28.md`](PLAN-0.2.28.md).
+
+### Gate first (per part, fresh at 7ec3f5b, read-only)
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `ServerHost::fake_player` | **exists**: `host/players.rs:26` `fn fake_player(&mut self, level, uuid: u128, name: &str) -> Option<PlayerRef>`; a connectionless guest, name 1–16 printable chars, refused for the local player's uuid, an online guest's, or during a swap |
+| `PlayerRef::place_block` | **exists**: `place_block(host, level, pos, state, update_neighbour_shapes) -> Result<(), PlayerWorldRefusal>`; the pin's own ignored test `a_block_placed_as_a_player_runs_set_placed_by` places a bed for a player and asserts the head |
+| `PlayerRef::perform_action_scoped` + `PlayerAction::UseOn` | **exists** (`ActionOutcome`, `ScopedActionResult`), but measured in game: the bed phase read the foot only, no head (run `50400717558`) — the use-on does not run `setPlacedBy` for this actor, so it is not the route |
+| the jar's fake player | `FakePlayerGetter` referenced 2× in `BuilderTileEntity.class` and 2× in `ShieldProjectorTileEntity.class`; `BuilderTileEntity` calls `Tools.placeStackAt` (mcjtylib), which builds a `BlockPlaceContext` and calls `BlockItem.place`/`Item.useOn` |
+
+### What the port carries
+
+- **The pure rules** (`runtime::PlayerPlace`, `PlaceResult`, `place_result`): a player-turn
+  write is charged, an unchanged cell gives the extracted item back, and a refusal falls
+  back to the direct write. Plus `FAKE_ACTOR_NAME` and `fake_actor_uuid(pos)` (a stable
+  position-derived actor identity, a different prefix from `ticket_owner`).
+- **The glue** (`support::fake_place`): create the fake actor, call
+  `PlayerRef::place_block` with the block's default state and `update_neighbour_shapes =
+  true`, remove the actor, and charge the cell only on a write. The direct
+  `Level.set_block` path with its place sound stays as the refusal fallback, so every
+  block that placed before still places.
+
+### Deviations (deliberate, recorded)
+
+1. **The state is the block's default**, not `getStateForPlacement`'s player-facing one
+   (the pin's `place_block` takes a state, not a placement context): a bed's foot faces
+   north regardless of the actor's look, and its head goes where that facing names.
+2. **No placement checks, item use or sound** from the game (the documented `place_block`
+   contract): survival/obstruction/border checks are the port's own (`cell_protected`,
+   `is_replaceable`), the item is extracted by the port, and the fallback keeps its sound.
+3. **The actor is position-derived**, not a persistent owner uuid (the port has no owner
+   record; gap 11's owner half stays as slice 32 recorded it).
+
+### Red → green (hosted)
+
+- **Red 1** (run `50397529760`, ladder failed, e2e skipped by the `needs: ladder` gate):
+  `fmt` EXIT:0; `cargo test` compiled the new tests against the missing rule:
+  `error[E0425]: cannot find value \`FAKE_ACTOR_NAME\` in this scope`,
+  `error[E0425]: cannot find function \`fake_actor_uuid\``, `… \`place_click\``,
+  `error[E0433]: cannot find type \`FakePlacement\``, `… \`PlaceResult\``,
+  `error[E0425]: cannot find function \`place_result\``, `EXIT:101`.
+- **Red 2** (run `50399367504`): the implementation's first ladder stopped at `fmt`
+  (EXIT:1: the import list reflow and two macro layouts were not rustfmt's), e2e skipped.
+- **Red 3** (run `50400084174`): the code compiled but my own new test failed on a wrong
+  expected value (`left: [10.5, 20.5, 30.0] right: [10.5, 20.5, 29.5]`), 154 passed
+  1 failed; the test was corrected (half a block north of the centre is 30.0).
+- **Green attempt 1** (run `50400717558`): ladder success; the e2e failed at the bed phase
+  `FAIL: the bed has no head: the placement wrote one cell only
+  (minecraft:white_bed[facing=north,occupied=false,part=foot])` + `EXIT:1` while the pass
+  said `1 placed` — the use-on route had fallen back to the direct write. Root cause read
+  from the pin: `place_block` is the surface that runs `setPlacedBy` in a player's turn,
+  and the pin's own test proves the bed's head through it. The rule and glue were moved to
+  `place_block` (the runtime rule changed from a click geometry to the write/refusal
+  outcome).
+- **Green** (run `50406714032`, ladder + e2e success): `155 passed; 0 failed` unit tests
+  (was 152), `fmt` EXIT:0, `clippy` EXIT:0, the package built twice byte-identically, the
+  default e2e `PASS` + `EXIT:0` and `SELFTEST=placedby` `EXIT:1`.
+
+### In game (0.2.28, hosted)
+
+Quoted from run `50406714032`'s `e2e-human.log` (the full leg, all earlier phases green in
+the same run):
+
+```
+== PLACEDBY: a bed placed by the Builder gets its head from the game's setPlacedBy ==
+placedby charge: charged Builder at 106 101 -31: 0 -> 1000000 FE (inserted 1000000)
+quarry card: Builder at 106 101 -31: Box (Solid) 1x1x1 offset 2 0 0, 1 cells, 1 placed, scan complete
+bed foot: minecraft:white_bed[facing=north,occupied=false,part=foot]
+bed head: minecraft:white_bed[facing=north,occupied=false,part=head]
+beds left in the chest: 1 (expected 1)
+```
+
+The rig: a Builder at `106 101 -31` with a chest above it holding two white beds and a
+1×1×1 card at offset `2 0 0`; the pass fills `108 101 -31`, and the block's own
+`setPlacedBy` writes the head at `108 101 -32` (the foot's facing, north). The chest loses
+exactly one bed. Every assertion can fail: `SELFTEST=placedby` expects the head cell to be
+air (the pre-slice behaviour) and ends
+
+```
+FAIL: the fake-player placement wrote the bed's head at 108 101 -32; the pre-slice behaviour is air (selftest: must fail)
+EXIT:1
+```
+
+### Coverage — the fake-player placement family
+
+| family | status | proof |
+|---|---|---|
+| the fake actor's identity | **tested** | unit: `the_fake_actors_uuid_is_stable_and_differs_from_the_ticket_owner`; in game: the actor's write runs |
+| the player-turn write and the block's `setPlacedBy` companion | **tested** | unit: `a_player_turn_write_is_charged_and_a_refusal_falls_back`; in game: the bed's foot **and** head, the chest losing one bed |
+| an unchanged cell keeps the item | **tested** | unit: `an_unchanged_cell_gives_the_item_back` |
+| the refusal fallback (every earlier phase) | **tested** | in game: the whole default leg's earlier placements are green in the same run |
+| the use-on route (`PlayerAction::UseOn`) | **measured, not the route** | run `50400717558`: foot only, no head |
+| player-facing placement state, placement checks, use sound | **not carried** | deviations 1–2: the `place_block` contract |
+| a persistent owner uuid for the actor | **not carried** | deviation 3 / slice 32's owner gate |
+
+### Ladder (0.2.28, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red 1 | `EXIT:101` at the new tests' compile | run `50397529760` `unit.log` |
+| red 2 | `fmt` `EXIT:1` | run `50399367504` `fmt.log` |
+| red 3 | 154 passed, 1 failed (my test's expected value) | run `50400084174` `unit.log` |
+| green attempt 1 | ladder success; e2e `EXIT:1` at the bed | run `50400717558` `e2e-human.log` |
+| unit tests | `155 passed; 0 failed` | run `50406714032` `unit.log` |
+| lints | `EXIT:0` | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `201,884 B`, sha256 `1f75d81c…fdae637`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0`, `7ec3f5b  made for` | `package-fits.log` |
+| in-game | `PASS` + `EXIT:0`; `SELFTEST=placedby` `EXIT:1` | `e2e-human.log`, `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | deployed `package-deployed.txt` |
+
+`README.md` is packed in the `.hmod`, but `gh-slice.sh prepare` does not carry it to the test
+branch (its byte list is the manifest, `src/`, `assets/`, `data/`, `tools/`, `.cargo/`), so the
+tree README stays the published one for the package to match the tree (slice 31's note).
+
+Visual: screenshots read-open 13 frame(s), sha256 66769d46,f07d5f03,48d46450,8fb5a15f,e4d3a34f,c2f80a21,5db5b560,64eab926,f73b9712,89244690,4d63b8e8,c6710ae5,5c8189a3, verdict recorded (every frame agrees with its parsed assertion: the GUI's slots and FE bar, the hilight boxes present at full/partial and absent looking away, the HUD bar full/partial/absent, and the projector's purple formula plane, 45-cell ghost, grey plane, purple models-off vs teal models-on, and the stone scan hologram), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04, manual workflow_dispatch with -f selftest_name=placedby); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 34 (audit-only re-gate, no version, 2026-12-19) — the spawn-protection gate re-confirmed at 7ec3f5b
+
+The family this slice answers, verbatim from slice 31's *Next slice*: the **spawn-protection gate**
+at 7ec3f5b, the last family in the recorded order (map-colour -> card screen -> spawn protection).
+Gap lines: gap 2's review note ("spawn protection is a recorded gap", `cell_protected` answers only
+the world border and the world's bounds) and the slice-29/30 probe (`PlayerRef::may_interact` and
+`ServerHost::fake_player` exist at 7ec3f5b, the five RFTools jars reference `mayInteract` 0 times
+while rftoolsbuilder's `FakePlayerGetter` is referenced 4 times). Class `content`, tier `deep`, as
+every slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`. The jar is the same
+artefact slices 26/27/32 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Fresh gate sweep, read-only
+greps, no build: `../_shared/evidence/rftoolsbuilder-topup/gate-spawnprotect-7ec3f5b-rerun-2026-12-19.log`
+(`gate-spawnprotect.sh` reproduces it; slice 32's 2026-12-18 sweep reached the same verdict at
+0.2.27).
+
+### Gate first (per part, fresh at 7ec3f5b)
+
+| Part | 7ec3f5b verdict |
+|---|---|
+| `PlayerRef::may_interact` | **exists**: `handle:PlayerRef::may_interact`, `mod_api_generated_host.rs:4712`; `hooks/notes.rs:1914` says it "checks spawn protection and the world border for the player". Its guest path reaches `shooter_may_interact_at` (`game/entities/extinguish.rs:24`: spawn protection for a known LAN guest, then the border); its acting path is `may_interact_at` (`:12`) |
+| `ServerHost::fake_player` | **exists**: `host/players.rs:26` `fn fake_player(&mut self, level: LevelRef, uuid: u128, name: &str) -> Option<PlayerRef>`; a connectionless guest (refused for the local player's uuid, an online guest's, or during a swap) |
+| the fake actor the port has (slice 33) | `runtime::fake_actor_uuid(pos)` is **position-derived**; `support::fake_place` (`support.rs:2780`) creates the actor with `runtime::FAKE_ACTOR_NAME`, calls `PlayerRef::place_block`, then removes it. It is not the Builder's owner: the saved `State` has **no owner field** (gap 11) |
+| the spawn-protection rule | `spawn_protection_for` (`game/network/lan_actions/packets.rs:17-24`) refuses only when **`is_dedicated_server()`** && radius > 0 && ops non-empty && the uuid is not op; the pin's own `interaction_query_applies_spawn_protection_and_the_border` sets `ExecutionRole::DedicatedServer` explicitly |
+| the e2e harness | **integrated server**: `tools/e2e.sh` launches a client (`ctl launch --game ... --world ...`), where `is_dedicated_server()` is false, so spawn protection never applies there |
+| the Builder owner uuid | **absent**: no owner field in the saved `State`; `runtime::ticket_owner` is position-derived and documented as "This port has no persistent owner UUID"; slice 33's actor is position-derived too |
+| the jar's spawn-protection refusal | **does not exist**: `mayInteract` appears in **0** class entries of all five RFTools jars; `ServerPlayerGameMode` **0**; `FakePlayerGetter` only in `BuilderTileEntity` and `ShieldProjectorTileEntity` (and rftoolsstorage's scanner), feeding `Tools.placeStackAt` (direct `BlockItem.place`/`Item.useOn`), `BlockState.getDrops` and the shield's item-in-hand path |
+| `Tools.placeStackAt` (mcjtylib, analysis only) | **0** `mayInteract` / `mayUseItemAt` / `Level.setBlock` calls: it builds a `BlockPlaceContext` and calls `BlockItem.place` / `Item.useOn` |
+| the fake player's identity | mcjtylib's `FakePlayerGetter.get()` builds `GameProfile(ownerUuid or nameUUIDFromBytes("rftools_builder"), name)` for `FakePlayerFactory` - "the Builder owner's uuid" is real upstream, and it is exactly the identity this port does not record |
+
+**Verdict: `blocked(no jar spawn-protection rule; no owner identity; integrated harness)`.**
+The pin can express a player-identity protection check (`may_interact`; `fake_player`; the guest
+path even consults spawn protection), but the jar never consults it for the Builder, the port has
+no owner uuid to give the fake player (its actor is position-derived), and spawn protection is a
+dedicated-server rule the port's harness never runs. The border-only `cell_protected` predicate
+stays and no rule is invented. Audit-only: no code changed, no version taken, no
+`SELFTEST=spawnprotect` leg (there is no spawn-protection behaviour to invert), no red/green run
+ids, and the delivered package stays **0.2.28, 201,884 B, sha256
+`1f75d81c93f8be24aea11a998da62697ceb69cc69952d93cb1be17777fdae637`** (carried by open GitHub PR
+#2927; GitLab main head `cdb26197`, entry versions 0.2.1/0.2.2, open MRs !1940/!1827).
+
+### Coverage - the spawn-protection family (this slice)
+
+| family | status | proof |
+|---|---|---|
+| spawn protection in `cell_protected` | **`blocked(no jar spawn-protection rule; no owner identity; integrated harness)`** | the fresh gate log: jar census `mayInteract 0` in all five jars, no owner field, `is_dedicated_server` false in the harness |
+| world border + world bounds in `cell_protected` | **tested** (earlier slice, unchanged) | the world-border quarry phase and `SELFTEST=protected` |
+| a fake player at the owner uuid performing a protected action | **not expressible today** | needs an owner record (gap 11) and a dedicated-server harness; `may_interact` would apply the protection if both existed |
+| the port's own fake actor (position-derived) | **tested for placement** (slice 33), **not an owner identity** | `the_fake_actors_uuid_is_stable_and_differs_from_the_ticket_owner`; in game the bed's foot and head |
+
+### Ladder (audit-only: no build step, by design)
+
+| Step | Result | Log |
+|---|---|---|
+| unit / clippy / fmt / package / e2e | **not re-run**: no source or package byte changed; the delivered package is verified as built | (none) |
+| package gate | `verify-sdk-package.py rftoolsbuilder` -> **1/1**, 201,884 B, sha256 `1f75d81c...`, runtime byte-identical, no packed `Cargo.lock` | stdout |
+| slice gate + log gate | `check-slice.py rftoolsbuilder --strict` exit 0; `check-e2e-logs.py rftoolsbuilder --strict` exit 0 (`logs=6 ok=6`); `rftoolsbuilder-e2e --strict` exit 0 (`logs=42 ok=42`) | - |
+
+Visual: headless (no e2e leg ran this slice: no product byte changed, and spawn protection is blocked at the pin - no jar spawn-protection rule, no owner identity, an integrated-server harness - so there is nothing new to render), no frames, no visual claim
+
+CI: backend=none (no CI dispatch: evidence-only re-gate, no product change, so no ladder or e2e leg ran); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 35 (0.2.29, 2026-12-19) - the per-block hardness multiplier on the energy cost
+
+The family this slice answers, verbatim from the brief: *"the jar's per-block hardness multiplier on
+the Builder's energy cost (getEnergyForBlock multiplies the flat base by (int)((hardness+1)*2) plus
+the infusion factor)"*. It is gap 10's remaining line and deviation 6. Class `content`, tier `deep`,
+as every slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher
+0.2.110. The jar is the same artefact slices 26/27/29/30/32/34 read:
+`rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Fresh gate:
+`../_shared/evidence/rftoolsbuilder-topup/gate-hardness-7ec3f5b-fresh.log`.
+
+### The jar, measured (the formula lives in `handleSingleBlock`)
+
+`javap -c -p` over `BuilderTileEntity.class`: no method named `getEnergyForBlock` exists in the
+shipped jar (0 hits over every class); the formula is inline in
+`handleSingleBlock(BuilderData, BlockState)`, bytecode 68..240, in the jar's own order:
+
+- `rf = getCardType().getRfNeeded()` (500 `CARD_SHAPE`, 300 the quarry types,
+  `(int)(300 x 0.5) = 150` `CARD_VOID`);
+- only when the card is neither `CARD_SHAPE` nor `CARD_PUMP_LIQUID`, and the cell is not air:
+  a fluid block is hardness **1.0**, otherwise `state.getDestroySpeed(level, pos)`; a block on
+  the card's void list first resets `rf` to `(int)(builderRfPerQuarry x 0.5)` = 150;
+- `rf = rf x (int)((hardness + 1) x 2)` (the Java `f2i` truncation of the float product);
+- `rf = (int)(rf x (3.0 - infused) / 3.0)`;
+- `rf > maxEnergyStored` -> `skip("Block exceeds max power!")`; `rf > energyStored` ->
+  `suspend("Not enough power!")`.
+
+The game's hardness at this pin (the prepared 26.3 tables): stone 1.5, obsidian 50.0, dirt 0.5,
+gravel 0.6, bedrock -1.0. Stone is therefore x5 and obsidian x102.
+
+### What the port carries
+
+- `runtime::hardness_factor` (the `(int)((hardness + 1) x 2)` f32 truncation),
+  `runtime::hardened_cost` (the factor, then the infusion multiplier, in the jar's order) and
+  `runtime::is_fluid_block` (water/lava, the two ids this package's fluid path already knows; a
+  fluid block counts as 1.0 hardness).
+- `support::spend_cost` charges an exact computed cost; `quarry_cell` computes
+  `hardened_cost(base, hardness, INFUSION_FACTOR)` and checks it before any drop is rolled or
+  block written, so an unpowered cell still never acts. The shape path keeps `spend` (the jar
+  excludes `CARD_SHAPE` from the multiplier) and the skip path keeps its flat 50 FE.
+
+### Deliberate differences, recorded
+
+1. The void base stays the slice-6 ruling **250** (`builderRfPerOperation x 0.5`); the jar's
+   `CARD_VOID` supplier reads `(int)(300 x 0.5) = 150`. The multiplier is applied to the port's
+   base, and the in-game void spend is 27 x 250 x 5 = 33750 FE.
+2. A fluid block is recognised by the water/lava block ids (the port's fluid model), not
+   `instanceof LiquidBlock`; a modded fluid block would be charged its own destroy speed.
+3. The `Block exceeds max power!` skip is not carried: no block at this pin has a hardness that
+   could make a cell cost more than the 1,000,000 FE buffer, and the port's `NoPower` suspension
+   covers the uncharged case.
+
+### Red -> green (hosted)
+
+- **Red** (run `50419593937`): the four tests written first fail to compile, exactly on the
+  missing API - `error[E0425]: cannot find function `hardness_factor` in this scope` x7 and
+  `hardened_cost` x6, `error: could not compile `rftoolsbuilder` (lib test) due to 13 previous
+  errors`, `EXIT:101`; `fmt` EXIT:0; the e2e job is skipped by the `needs: ladder` gate.
+- **Green** (run `50421689360`): `159 passed; 0 failed` (was 155; +4), fmt EXIT:0, clippy EXIT:0,
+  package x2 byte-identical, check/fits EXIT:0, default e2e `PASS` + `EXIT:0`, `SELFTEST=1`
+  `EXIT:1` (`FAIL: built 24 cells, expected 25 (selftest, must fail)`).
+- **The hardness SELFTEST** (run `50428433872`, dispatched with `-f selftest_name=hardness`):
+  the default leg `PASS` + `EXIT:0` and the inverted leg fails exactly at
+  `FAIL: the quarry spent 40500 FE; expected 8100 (selftest: must fail)` + `EXIT:1`.
+- A first hardness dispatch (`50424681888`) failed the default leg on the unrelated projector
+  grayscale pixel threshold (`11153 of 70605 purple pixels remain`, the bound is <= 7060); the
+  same bytes had passed it at `5559 of 65011` in `50421689360` minutes earlier. It was
+  re-dispatched, not "fixed" by weakening the assertion.
+
+### In game (0.2.29, hosted)
+
+Quoted from `e2e-human.log` (run `50421689360`, the same lines in `50428433872`):
+
+```
+energy after quarry: Builder at 10 102 -18: energy 959500/1000000 FE, spent 40500 FE, build 500 FE/cell, quarry 300 FE/cell, void 250 FE/cell, skip 50 FE/cell, infusion 0, filter skipped 0 FE
+quarry consumption: 40500 FE (expected 40500 = 27 x 300 x 5)
+energy after void: Builder at 6 102 -22: energy 966250/1000000 FE, spent 33750 FE, ...
+obsidian quarry status: Builder at -2 102 -30: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, quarry (Normal quarry), replacing with minecraft:dirt, 27 quarried, scan complete
+energy after obsidian: Builder at -2 102 -30: energy 173800/1000000 FE, spent 826200 FE, ...
+```
+
+The stone rig is a 27-cell stone volume charged to 1,000,000 FE; the obsidian rig is the same
+27-cell volume refilled with obsidian. Every assertion can fail: `SELFTEST=hardness` expects the
+flat pre-slice 8100 and exits 1 on the measured 40500.
+
+### Coverage - the hardness family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| `(int)((hardness + 1) x 2)` on the cell's destroy speed | **tested** | unit: `the_jars_hardness_factor_is_read_not_guessed` (stone 5, obsidian 102, dirt 3, gravel 3, fluid 4, the 6.5 truncation); in game: the 40500 and 826200 spends |
+| a quarry cell's cost times the factor | **tested** | unit: `twenty_seven_stone_cells_cost_forty_thousand_five_hundred_fe` (1500 a cell for stone, 30600 for obsidian); in game: 40500 and 826200 |
+| the void card's cell | **tested** | unit: `a_void_card_cell_pays_the_hardness_multiplier_too`; in game: 33750 = 27 x 250 x 5 |
+| the order factor -> infusion | **tested** | unit: `the_hardness_multiplier_comes_before_the_infusion_multiplier` (1500 at 0, 750 at 1.5, 0 at 3) |
+| a fluid block's 1.0 hardness | **tested** | unit: `is_fluid_block` + `hardness_factor(1.0) == 4`; in game: the water quarry leg still finishes |
+| the shape path excluded (the jar's own condition) | **tested** (unchanged legs) | in game: the scan replay 13500 and the composition 22500 are exactly 27 x 500 and 45 x 500 |
+| the `Block exceeds max power!` skip | **not carried** | no block at this pin can exceed the 1,000,000 FE buffer (recorded difference 3) |
+| the infuser itself | **not ported** | gap 10; the infusion multiplier runs at this package's factor 0 |
+
+### Ladder (0.2.29, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new tests' compile (13 errors) | run `50419593937` `unit.log` |
+| unit tests | `159 passed; 0 failed` | run `50421689360` `unit.log` |
+| lints | `EXIT:0` | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `203,132 B`, sha256 `f06e5f0f...519f1f`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0`, `7ec3f5b made for` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `FAIL: built 24 cells, expected 25 (selftest, must fail)` + `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=hardness` | `FAIL: the quarry spent 40500 FE; expected 8100 (selftest: must fail)` + `EXIT:1` | run `50428433872` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 26 frame(s), sha256 50421689360 fe50686e 106747bf a9dd72e3 c6a1d331 8a283b5d fbecf4b5 ef63c814 17efec9b 3e217808 35a01124 56973768 51e8fa9e 8345137d 50428433872 c1dc0574 b1e947e1 404ed81c daed1fdd 3ade4e22 8da4a3f8 966263d0 b7416bc3 4c962fee 8ccaa3db 66a4c008 a1e9195e 0d8dc8ea, verdict recorded (both runs' 13 frames agree with their parsed assertions: the GUI's slots and FE bar, the hilight boxes present at full/partial and absent looking away, the HUD bar full/partial/absent, and the projector's purple formula plane, 45-cell ghost, grey plane, purple models-off vs teal models-on, and the stone scan hologram), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 36 (0.2.30, 2026-12-19) - the silk/fortune quarry cost factors
+
+The family this slice answers: the **silk/fortune quarry cost factors**
+(`BuilderConfiguration.silkquarryShapeCardFactor` 3.0 / `fortunequarryShapeCardFactor`
+2.0), gap 10's next cost line from the same `handleSingleBlock` method slice 35 read. Class
+`content`, tier `deep`, as every slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` +
+mixins `e59da90...`, launcher 0.2.110. The jar is the same artefact slices
+26/27/29/30/32/34/35 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. The plan is
+[`PLAN-0.2.30.md`](PLAN-0.2.30.md).
+
+### The jar, measured (ShapeCardType.getRfNeeded)
+
+`javap -c -p` over `ShapeCardType.class`: `getRfNeeded()` reads the enum constant's
+`rfNeeded` supplier. The six quarry constants are built in the static initializer with
+these suppliers (bootstrap entries #16/#19/#21/#23/#25/#27 ->
+`lambda$static$4/6/8/10/12/14`):
+
+| card | supplier | value |
+|---|---|---|
+| `CARD_QUARRY` / `_CLEAR` | `$4` / `$10` | `builderRfPerQuarry` = 300 |
+| `CARD_QUARRY_SILK` / `_CLEAR_SILK` | `$6` / `$12` | `(int)(300 x 3.0)` = 900 |
+| `CARD_QUARRY_FORTUNE` / `_CLEAR_FORTUNE` | `$8` / `$14` | `(int)(300 x 2.0)` = 600 |
+| `CARD_VOID` | `$2` | `(int)(300 x 0.5)` = 150 (the port's slice-6 ruling keeps 250) |
+
+`BuilderTileEntity.handleSingleBlock` bytecode 68..75 reads `getRfNeeded()` into `rf`
+before the hardness multiply, so a stone cell (x5) reads 4500 silk, 3000 fortune,
+1500 plain; 27 cells read 121500 / 81000 / 40500. Gate log:
+`../_shared/evidence/rftoolsbuilder-topup/gate-silkfortune-7ec3f5b.log`.
+
+### What the port carries
+
+- `runtime::SILK_QUARRY_FACTOR` (3.0) and `FORTUNE_QUARRY_FACTOR` (2.0), the jar's
+  config defaults from `BuilderConfiguration`'s bytecode.
+- `Quarry::base_cost()`: `(builderRfPerQuarry x factor) as u32`, factor 3.0 silk /
+  2.0 fortune / 1.0 otherwise, and the port's void base (250) for `CARD_VOID`.
+- `support::quarry_cell` takes `quarry.base_cost()` as the cell's base; `hardened_cost`
+  then applies the hardness and infusion multipliers in the jar's order, unchanged.
+
+### Deliberate differences, recorded
+
+1. The void card's base stays the slice-6 ruling 250 (`builderRfPerOperation x 0.5`);
+   the jar's `CARD_VOID` supplier reads `(int)(builderRfPerQuarry x 0.5)` = 150. The
+   in-game void spend stays 33750 FE (27 x 250 x 5).
+
+### Red -> green (hosted)
+
+- **Red** (run `50437888648`, groundbox): `fmt` EXIT:0; `cargo test` fails to compile
+  exactly the new API - `error[E0425]: cannot find value \`SILK_QUARRY_FACTOR\` in this
+  scope`, the same for `FORTUNE_QUARRY_FACTOR`, and
+  `error[E0599]: no method named \`base_cost\` found for struct \`runtime::Quarry\`` x8 -
+  `EXIT:101`; the e2e job is skipped by the `needs: ladder` gate.
+- **Ladder** (run `50438593711`, groundbox): `161 passed; 0 failed` (was 159, +2), fmt
+  EXIT:0, clippy EXIT:0 (0 warnings), package built twice byte-identically
+  `203947 B` sha256 `7fb7a5ae...`, `CHECK_EXIT=0`, `FITS_EXIT=0`; the e2e then failed in a
+  pre-existing phase (the LAN guest setup) with `ctl` exit 3 (game socket unreachable)
+  on the 2-vCPU runner, and the same bytes failed identically in a re-run
+  (`50440648486`). The harness now prints the game log tail when `lan open` fails
+  (`tools/e2e.sh`, a diagnostic only; the assertion is unchanged).
+- **Green** (run `50441791562`, GitHub-hosted ubuntu-24.04, push-triggered twin of the
+  branch): ladder success; e2e `PASS` + `EXIT:0`; the inverted `SELFTEST=1` leg
+  `EXIT:1`; the independent build deployed the same package
+  `203947 B` sha256 `7fb7a5ae7c95e0d64bd3a4e3bee1b8a3793bb700c22ab8c9465dfbc107cd30d6`.
+- **The silk SELFTEST** (run `50447066159`, dispatched with `-f selftest_name=silk`):
+  the default leg `PASS` + `EXIT:0`; the inverted leg fails exactly at
+  `FAIL: the silk quarry spent 121500 FE; expected 40500 (selftest: must fail)` + `EXIT:1`.
+
+### In game (0.2.30, hosted)
+
+Quoted from run `50441791562`'s `e2e-human.log` (all earlier phases green in the same run):
+
+```
+silk energy before: Builder at -6 102 -34: energy 1000000/1000000 FE, spent 0 FE, ...
+silk quarry status: Builder at -6 102 -34: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, quarry (Silktouch quarry), replacing with minecraft:dirt, 27 quarried, scan complete
+energy after silk: Builder at -6 102 -34: energy 878500/1000000 FE, spent 121500 FE, ...
+fortune energy before: Builder at -10 102 -38: energy 1000000/1000000 FE, spent 0 FE, ...
+fortune quarry status: Builder at -10 102 -38: Box (Solid) 3x3x3 offset 6 0 0, 27 cells, quarry (Fortune quarry), replacing with minecraft:dirt, 27 quarried, scan complete
+energy after fortune: Builder at -10 102 -38: energy 919000/1000000 FE, spent 81000 FE, ...
+```
+
+The 27-cell stone rigs are fresh charged Builders (1,000,000 FE each); the plain card's rig
+in the same run reads 40500. Every assertion can fail: `SELFTEST=silk` expects the plain
+40500 and exits 1 on the measured 121500.
+
+### Coverage - the silk/fortune cost family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| `getRfNeeded()` silk factor 3.0 | **tested** | unit: `the_silk_and_fortune_cards_multiply_the_quarry_base`; in game: 121500 = 27 x 900 x 5 |
+| `getRfNeeded()` fortune factor 2.0 | **tested** | unit: the same test; in game: 81000 = 27 x 600 x 5 |
+| the clearing silk/fortune cards | **tested** | unit: `quarry_clear_silk` 900 / `quarry_clear_fortune` 600 |
+| the factor is inside the base, before hardness | **tested** | unit: `twenty_seven_silk_stone_cells_cost_one_hundred_twenty_one_thousand_five_hundred_fe` asserts 900 x 5, not 900 + 300 x 5; in game: the buffer falls by exactly 121500 |
+| the void card's base | **deliberate difference** | difference 1: 250 (the port's slice-6 ruling), the jar 150 |
+| the infuser itself | **not ported** | gap 10; the infusion multiplier runs at this package's factor 0 |
+
+### Ladder (0.2.30, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new tests' compile (10 errors) | run `50437888648` `unit.log` |
+| unit tests | `161 passed; 0 failed` | run `50441791562` `unit.log` |
+| lints | `EXIT:0` | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `203947 B`, sha256 `7fb7a5ae...`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=silk` | `FAIL: the silk quarry spent 121500 FE; expected 40500 (selftest: must fail)` + `EXIT:1` | run `50447066159` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 26 frame(s), sha256 50441791562 637478ff 52406d4c 6103c3b2 947158ec 7a2a2b8a 593b0fc7 a250c01a 2297d775 5133c631 a9d31033 e2d8163f ac0099e0 0d8dc8ea 50447066159 069dc378 d4be44f2 fe9774a9 bf49c2c4 151158ef 40e0fb58 3e6689e2 39c9b906 b03485fb e192d49d c2a16f90 b2861055 5c8189a3, verdict recorded (both runs' 13 frames agree with their parsed assertions: the GUI's slots and FE bar, the hilight boxes present at full/partial and absent looking away, the HUD bar full/partial/absent, and the projector's purple formula plane, 45-cell ghost, grey plane, purple models-off vs teal models-on, and the stone scan hologram), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full push-triggered); first tried groundbox -> failed: two runs, ctl exit 3 (game socket unreachable) at the pre-existing LAN phase (50438593711, 50440648486); circle -> failed: HTTP 403 pipeline dispatch; fallback github
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 37 (0.2.31, 2026-12-19) - the infusion factor (the Builder half; the infuser is blocked)
+
+The family this slice answers, verbatim from the brief: *"the infuser half of gap 10 - the
+Builder's getInfusedFactor() cost and speed multipliers"*. Class `content`, tier `deep`, as every
+slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher 0.2.110. The
+jar is the same artefact slices 26/27/29/30/32/34/35/36 read: `rftoolsbuilder-1.21-7.0.8.jar`,
+1,054,376 B, sha256 `d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Gate log:
+`../_shared/evidence/rftoolsbuilder-topup/gate-infusion-7ec3f5b.log` (reproduced by
+`gate-infusion.sh`). Plan: [`PLAN-0.2.31.md`](PLAN-0.2.31.md).
+
+### The jar, measured (the factor is the block's own level)
+
+The brief says the jar reads the factor "from a neighbouring rftoolsbase:machine_infuser". **The
+artefact says otherwise**, so the port follows the artefact:
+
+- `BuilderTileEntity` holds `private final DefaultInfusable infusable`, built from the block
+  entity itself; `save`/`load` write the int tag `"infusable"` of the same block entity
+  (`builder.javap` lines 6900, 6958), and `applyImplicitComponents`/`collectImplicitComponents`
+  move it to and from the item (7014, 7052).
+- McJtyLib `1.21_neo` (public source, `68c94f267620aa4f072e594c6998a1cf5d9490a6`),
+  `IInfusable.getInfusedFactor()`: `return ((float) getInfused()) / GeneralConfig.maxInfuse.get();`
+  - its own level over 256 (the default). `DefaultInfusable` has no level or position field and
+  never scans neighbours.
+- The infuser raises the **item's** level; the block reads it back when it is placed. That is the
+  whole neighbour connection.
+
+Call sites in the Builder: `handleSingleBlock` (cost, `(int)(rf × (3 - factor) / 3)`),
+`checkStateServerShaped` (the shaped/quarry walk,
+`for (i = 0; i < quarryBaseSpeed + factor × quarryInfusionSpeedFactor; i++)`, defaults 8 and 20
+from `BuilderConfiguration`'s static initializer - `bipush 8`, `bipush 20`), and the
+mover/shield/chamber operations, which read **their own** block entities' levels and stay out of
+this slice.
+
+### The infuser itself: blocked(is_infusable)
+
+- `rftoolsbase:machine_infuser` is the sibling port's **native** machine (`ports/rftoolsbase`:
+  block entity, menu, tick, energy), not carried content.
+- Its `is_infusable_item` (`ports/rftoolsbase/src/lib.rs:1820-1828`) accepts only
+  `stack.item().id(host) == MACHINE_INFUSER`; `/rftoolsbase held` goes through the same test
+  (`set_held_level`, line 2266). A `rftoolsbuilder:builder` item is refused, so nothing in the
+  game can raise this Builder's level through the infuser.
+- There is no cross-mod API between ports (ARCHITECTURE.md §3), and this slice owns only
+  `ports/rftoolsbuilder`.
+
+The pin's block-entity surface is not the limit: `block_entity`, `block_entity_data` and the
+`block_energy` capability all exist at 7ec3f5b (the port already declares the Builder's buffer).
+
+### What the port carries
+
+- `runtime::MAX_INFUSE` (256), `runtime::infusion_factor(infused)` (the level over the cap,
+  clamped) and `runtime::cells_per_tick(infused)` (the jar's float loop bound transcribed).
+- `runtime::adjusted_cost` now does the jar's `f32` order (multiply by `3 - factor`, then
+  divide). The old `cost × ((3 - factor) / 3)` rounds a factor-0.5 stone cell to **1249** where
+  the jar pays **1250**; a unit test pins 1250.
+- `support`: `infusable` is read from the Builder's saved compound every tick (`infused_of`),
+  the quarry/build cost and the walk bound use it, `/rftoolsbuilder energy` prints its factor,
+  and a `BuilderItem` `ItemPart` seeds the level on placement from the item's
+  `rftoolsbase:infused` component (the sibling port's form of `mcjtylib:infusable`) through
+  `block_entity_replace_data` - the jar's `applyImplicitComponents`. Five new unit tests
+  (166 total, was 161).
+
+### Deliberate differences, recorded
+
+1. **The infuser feed is blocked.** The level can be set by the item component or by the saved
+   NBT (a command, a data pack), not by the sibling's infuser, until that port's `is_infusable`
+   widens. `blocked(is_infusable)`.
+2. **The item seed is not proven in game here.** The hosted e2e carries only this package, so
+   the sibling's `rftoolsbase:infused` component type is not registered in it; the seed's in-game
+   proof is `blocked(hosted-single-package)`. The factor legs set the saved `infusable` int with
+   `/data merge block`.
+3. **`collectImplicitComponents` is not carried**: breaking an infused Builder drops a plain
+   one.
+4. The movers, the shield projector and the space chamber still run their factor at 0
+   (`INFUSION_FACTOR`); each has its own `DefaultInfusable` in the jar and is a separate family
+   (the chamber operation also runs from the controller's command in this port, a recorded
+   simplification).
+5. `maxInfuse` is the default 256; the package format has no config file for a server to
+   change it.
+
+### Red -> green (hosted)
+
+- **Red** (run `50455718307`, GitHub-hosted, push-triggered): `fmt` EXIT:0; `cargo test`
+  fails to compile exactly the new API - `error[E0425]: cannot find value MAX_INFUSE in module
+  runtime`, `... cannot find function infusion_factor ...`, `... cells_per_tick ...`,
+  `error[E0560]: struct runtime::EnergyStatus has no field named infused` - `EXIT:101` (25
+  errors in the lib test, 9 in the lib); the e2e job is skipped by the `needs: ladder` gate.
+  Two earlier pushes of the same red tree (`50453021014`, `50454289116`) stopped at the
+  `fmt --check` step (formatting only; host-side rustfmt is banned, so the diff was applied by
+  hand). Recorded so the red chain is not misread.
+- **Green** (run `50466155438`): ladder success, `166 passed; 0 failed`, package x2
+  byte-identical `206452 B` `84ef94e2...`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1`
+  `EXIT:1`. Its delivered package embedded the **author repo's stale README**: `prepare` does
+  not carry `README.md` (its copy list is Cargo.toml, horizon-mod.toml, src, assets, data, tools,
+  .cargo), so `verify-sdk-package.py` refused it. The README was committed to the test branch
+  directly and the final run repeated.
+- **Final green** (run `50473122556`): ladder success, `166 passed; 0 failed`, fmt/clippy
+  `EXIT:0` (0 warnings), package x2 byte-identical `206708 B` sha256
+  `4b6d60971b072aac5d8e2faf69f65e9b611253452f8c0036975717e0255ed7c5`, `CHECK_EXIT=0`,
+  `FITS_EXIT=0`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1` `EXIT:1`.
+
+### In game (0.2.31, hosted)
+
+Quoted from run `50473122556`'s `e2e-human.log` (all earlier phases green in the same run):
+
+```
+infusion energy before: Builder at -14 102 -42: energy 1000000/1000000 FE, spent 0 FE, build 500 FE/cell, quarry 300 FE/cell, void 250 FE/cell, skip 50 FE/cell, infusion 0.5, filter skipped 0 FE
+energy after infusion: Builder at -14 102 -42: energy 966250/1000000 FE, spent 33750 FE, build 500 FE/cell, quarry 300 FE/cell, void 250 FE/cell, skip 50 FE/cell, infusion 0.5, filter skipped 0 FE
+speed infused status: Builder at -18 102 -46: Box (Solid) 5x5x5 offset 6 0 0, 125 cells, quarry (Normal quarry), replacing with minecraft:dirt, 125 quarried, scan complete
+speed plain status: Builder at -18 102 -54: Box (Solid) 5x5x5 offset 6 0 0, 125 cells, quarry (Normal quarry), replacing with minecraft:dirt, 64 quarried, 0 skipped
+```
+
+The factor-0.5 rig is a fresh charged Builder whose saved level is 128; 27 stone cells are
+27 x 1500 x (3 - 0.5) / 3 = 33750 FE, where the un-infused rig pays 40500. The speed pair is a
+same-game differential: the fully infused 125-cell quarry finishes inside the card install's
+six-tick wait (28 cells a tick), the un-infused one shows 64 quarried (8 a tick, 16 ticks for
+125). Every assertion can fail: `SELFTEST=infusion` expects the un-infused 40500 and exits 1 on
+the measured 33750 (run `50469361899`: `FAIL: the infused quarry spent 33750 FE; expected 40500
+(selftest: must fail)` + `EXIT:1`).
+
+### Coverage - the infusion family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| the factor is the block's own level (`IInfusable.getInfusedFactor`) | **tested** | unit `the_infused_level_is_a_factor_of_the_jars_cap`; in game: the saved-level Builder reads `infusion 0.5` |
+| the cost multiplier `(3 - factor) / 3` | **tested** | unit `an_infused_builder_cell_costs_the_jars_float_order`; in game: 27 stone cells at factor 0.5 spend exactly 33750 FE |
+| the jar's f32 order (multiply, then divide) | **tested** | unit: 1250, not 1249 |
+| the speed multiplier `8 + factor x 20` | **tested** | unit `the_walk_grows_by_twenty_cells_per_infusion_point`; in game: the 125-cell differential (complete vs 64 quarried) |
+| the item -> block seed (`applyImplicitComponents`) | **`blocked(hosted-single-package)`** | carried (a `BuilderItem` Part); the hosted game has no `rftoolsbase:infused` component to give |
+| `collectImplicitComponents` (drop keeps the level) | **not carried** | difference 3 |
+| the infuser itself (`rftoolsbase:machine_infuser` feeding the item) | **`blocked(is_infusable)`** | the sibling's item-only test (`gate-infusion-7ec3f5b.log`) |
+| the movers'/shield's/chamber's own levels | **not carried** | difference 4 |
+
+### Ladder (0.2.31, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new API's compile (25 errors lib test, 9 lib) | run `50455718307` `unit.log` |
+| unit tests | `166 passed; 0 failed` | run `50473122556` `unit.log` |
+| lints | `EXIT:0`, 0 warnings | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `206708 B`, sha256 `4b6d6097...`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=infusion` | `FAIL: the infused quarry spent 33750 FE; expected 40500 (selftest: must fail)` + `EXIT:1` | run `50469361899` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 39 frame(s), sha256 50466155438 362d812b 7b23e451 fd9cbe8f 1cfae866 ca89e0e7 1c3743e7 a2a40f31 b543a0d9 04a1914e 721589dc 0c6ca84f 3fe6247d 4b69968b 50469361899 7618331a bab6c442 1048d99c 0bb8e5e7 01660daa 7ba6e96f 88a97104 ed5cd274 04020bb3 1e2c3c6f cdb5274e 252c4c83 0d8dc8ea 50473122556 ee31a776 141fe421 03f9f40d 67b30b11 62532fc4 8cb4a784 f417e0ce 1e2ad830 42be237f 06d640b0 bf96ddcb 88abe511, verdict recorded (three runs' 13 frames each agree with their parsed assertions: the GUI's slots and green FE bar, the HUD bar full/partial/absent, the hilight boxes present at full/partial and absent looking away, and the projector's scan hologram, purple formula plane, 45-cell ghost, grey plane, and purple models-off vs teal models-on; no frame is of the infusion legs, whose proof is parsed text), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 - GH queued with its circuit open, Sengi credits exhausted, Groundbox at capacity, CircleCI token invalid; every slice run was push-triggered on test/github-actions-rftoolsbuilder and the family SELFTEST was a manual workflow_dispatch on the same backend); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 38 (0.2.32, 2026-12-19) - the shield projector's own infused level
+
+The family this slice answers: gap 10's "the movers'/shield's/chamber's own levels" line, the
+shield half (slice 37's coverage table, difference 4). Class `content`, tier `deep`, as every
+slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher 0.2.110. The
+jar is the same artefact slices 26/27/29/30/32/34/35/36/37 read: `rftoolsbuilder-1.21-7.0.8.jar`,
+1,054,376 B, sha256 `d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Gate log:
+`../_shared/evidence/rftoolsbuilder-topup/gate-shieldinfusion-7ec3f5b.log` (reproduced by
+`gate-shieldinfusion.sh`). Plan: [`PLAN-0.2.32.md`](PLAN-0.2.32.md).
+
+### The jar, measured (the projector carries its own level)
+
+- `ShieldProjectorTileEntity` holds `private final DefaultInfusable infusable`, built from the
+  block entity itself; `save`/`load` write the int under the string **`infusable`** - the same
+  key `BuilderTileEntity` writes - and `applyImplicitComponents`/`collectImplicitComponents`
+  move it to and from the item.
+- `applyDamageToEntity` reads `getInfusedFactor()`: the cost is
+  `(int)(rfPerSpike * costFactor * (4 - factor) / 4)` and the damage
+  `ShieldConfiguration.damage * damageFactor * (1 + factor / 2)`.
+- `getRfPerTick` also scales the per-tick upkeep by `(2 - factor) / 2`. **Not carried**: this
+  port consumes no per-tick upkeep (slice 11's recorded difference), so only the spike cost and
+  the damage are in this family.
+
+### What the port carries
+
+- `ShieldStatus.infused` and the `shieldstatus` line's `infusion <factor>` tail, in the
+  Builder's own `infusion_factor` format.
+- `support::shield_spike(infused, mode)`: the jar's two multipliers over the saved level.
+  `shield_tick` reads `infusable` from the projector's compound with the existing `infused_of`
+  (clamped to 256, a non-int reads 0) and `shield_status` passes it into the line.
+- Two new unit tests (168 total, was 166).
+
+### Deliberate differences, recorded
+
+1. The per-tick upkeep scale `(2 - factor) / 2` is not carried: the upkeep is a check, not a
+   spend, since slice 11.
+2. The infuser feed stays `blocked(is_infusable)` (slice 37's ruling): the level is set by a
+   command or the item component.
+
+### Red -> green (hosted)
+
+- **Red** (run `50479984010`, push-triggered): `fmt` EXIT:0; `cargo test` fails to compile
+  exactly the new API - `error[E0560]: struct runtime::ShieldStatus has no field named infused`
+  (2) and `error[E0425]: cannot find function shield_spike in this scope` (3) - `EXIT:101`; the
+  e2e job is skipped by the `needs: ladder` gate.
+- **Green attempt** (run `50480730019`): ladder success (`168 passed; 0 failed`), e2e reached the
+  new phase and failed on the harness's own arithmetic (`FAIL: two infused spikes left 125 FE;
+  expected 250`): `shieldcharge` tops the buffer **up to** the amount, so the second charge
+  inserted 875, not 1000. The measured behaviour was already right (`cow 3.75`, `infusion 0.5`,
+  `1750 FE` spent); only the assertion was fixed, no production code changed.
+- **Grayscale flake** (run `50485034684`): after the fix, the new phase passed
+  (`spent on two spikes: infused 1750 FE, plain 2000 FE`) and the run died later at the known
+  projector pixel flake (`FAIL: purple planes survived grayscale on: 13438 of 72890 purple
+  pixels remain`, bbox running to the bottom of the screen). Vision on its saved frames: the
+  planes grey correctly; the surviving "purple" is the magenta projector block and the player's
+  sleeve inside the off-frame bbox - the same flake notes line 4739 records. No assertion was
+  weakened; the leg was re-run.
+- **Green** (run `50488541433`): ladder success, `168 passed; 0 failed`, fmt/clippy `EXIT:0`
+  (0 warnings), package x2 byte-identical `207612 B` sha256
+  `3264cf1c43946ca920b2e091782f217c30421c6c2a309fcbab4919aa2e7030a2`, `CHECK_EXIT=0`,
+  `FITS_EXIT=0`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1` `EXIT:1`.
+- **SELFTEST=shieldinfusion** (run `50492917315`, `-f selftest_name=shieldinfusion`): default leg
+  `PASS` + `EXIT:0`; inverted leg `FAIL: the infused shield spent 1750 FE; expected the plain 2000
+  (selftest: must fail)` + `EXIT:1`.
+
+### In game (0.2.32, hosted)
+
+Quoted from run `50488541433`'s `e2e-human.log`:
+
+```
+infused status: Shield Projector at -22 121 -47: composed 27 cells, generic, active, 1 hits x 6.2, 125/200000 FE, infusion 0.5 (cow 3.75)
+plain status: Shield Projector at -12 121 -47: composed 27 cells, generic, active, 1 hits x 5.0, 0/200000 FE, infusion 0 (cow 5.0)
+infused charge 2: charged Shield Projector at -22 121 -47: 125 -> 1000 FE (inserted 875)
+plain charge 2: charged Shield Projector at -12 121 -47: 0 -> 1000 FE (inserted 1000)
+spent on two spikes: infused 1750 FE, plain 2000 FE
+```
+
+The rig is two fresh projectors on their own platform with a cow inside each 27-cell volume; the
+infused one has `/data merge block <pos> {infusable:128}` (factor 0.5). The buffer bounds every
+count: after a spike the energy left cannot pay another, so one charge = one spike whatever the
+hurt cooldown does. One spike costs the infused 875 FE and takes the cow 10 -> 3.75 (6.25 damage);
+the plain rig pays 1000 and leaves 5.0.
+
+### Coverage - the shield infusion family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| the level is the projector's own saved `infusable` int (`IInfusable.getInfusedFactor`) | **tested** | unit `the_shield_readout_names_its_infusion_factor`; in game: `infusion 0.5` merged, `infusion 0` plain |
+| the spike cost `(int)(rf*costFactor*(4-f)/4)` | **tested** | unit `a_half_infused_shield_spike_costs_875_and_deals_6_25`; in game: 1750 FE for two spikes vs 2000 |
+| the damage `5.0*damageFactor*(1+f/2)` | **tested** | unit: 6.25 vs 5.0; in game: cow health 3.75 vs 5.0 after one spike |
+| the per-tick upkeep scale `(2-f)/2` (`getRfPerTick`) | **not carried** | difference 1 (the upkeep is a check, not a spend, since slice 11) |
+| the infuser feed | **`blocked(is_infusable)`** | slice 37's ruling: the sibling port accepts only its own item |
+
+### Ladder (0.2.32, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new API's compile (E0560 x2, E0425 x3) | run `50479984010` `unit.log` |
+| unit tests | `168 passed; 0 failed` | run `50488541433` `unit.log` |
+| lints | `EXIT:0`, 0 warnings | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `207612 B`, sha256 `3264cf1c...`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=shieldinfusion` | `FAIL: the infused shield spent 1750 FE; expected the plain 2000 (selftest: must fail)` + `EXIT:1` | run `50492917315` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 26 frame(s), sha256 50488541433 4b206ef9 417479e3 eae74e1b a27e39ef 081cfd02 248d2026 4ca74728 0ccf1b8b 3dbff224 fa1b2fa2 2eb99e2e abe91e45 4838f62b 50492917315 4612f6ee 650e7946 99c02eea 3a6f32c5 e895a32d 132de186 f7420bcb 3f2ab0e9 3b99433a 8fb81d53 da05aeb8 f5b3bbf3 0d8dc8ea, verdict recorded (two runs' 13 frames each agree with their parsed assertions: the GUI's slots and green FE bar, the HUD bar full/partial/absent, the hilight boxes at full/partial and absent looking away, and the projector's purple formula volume, greyed volume, 45-cell ghost, teal models-on vs purple models-off, and textured scan volume; no frame is of the shield-infusion legs, whose proof is parsed text), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 - GH queued with its circuit open at the route check, Sengi credits exhausted, Groundbox quota exhausted, CircleCI token invalid; the green leg was a push-triggered run and the family SELFTEST a manual workflow_dispatch on the same backend); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 39 (0.2.33, 2026-12-19) - the mover controller's own infused level
+
+The family this slice answers: gap 10's "the movers'/shield's/chamber's own levels" line, the
+mover half (slice 38's coverage table, the "movers' item-seed" row). Class `content`, tier `deep`,
+as every slice. Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher
+0.2.110. The jar is the same artefact slices 26/27/29/30/32/34/35/36/37/38 read:
+`rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B, sha256
+`d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Gate log:
+`../_shared/evidence/rftoolsbuilder-topup/gate-moverinfusion-7ec3f5b.log` (reproduced by
+`gate-moverinfusion.sh`).
+
+### The jar, measured (the controller carries its own level)
+
+- `MoverControllerTileEntity` holds `private final DefaultInfusable infusable`, built from the
+  block entity itself; `save`/`load` write the int under the string **`infusable`** (the same key
+  the Builder and the shield projector write).
+- `getPowerPerMove` reads `getInfusedFactor()`:
+  `(int)(MoverConfiguration.RF_PER_MOVE * (2 - factor) / 2)`, and both `hasEnoughPower` and
+  `setupMovement` gate/spend on it. At 128 of the jar's 256 (factor 0.5) a move costs 750 FE,
+  not the plain 1000.
+
+### What the port carries
+
+- `runtime::controller_line(at, energy, infused)`: the controller readout now prints the fee at
+  the controller's own factor and its `, infusion <factor>` tail; `runtime::power_per_move` was
+  already the jar's rule and its test already pinned 0.5/1.0/2.0.
+- `support::move_between`: the fee is read from the controller's saved compound (`infused_of`)
+  instead of the `INFUSION_FACTOR` constant, and is what both the buffer check and the spend use.
+- `support::mover_status`: the controller branch passes the saved level into the line.
+- One new unit test (`the_mover_controllers_readout_names_its_infusion_factor`; 169 total, was
+  168).
+- `tools/e2e.sh`: the mover-infusion phase (a second controller/mover rig with the saved level
+  merged) and the `SELFTEST=moverinfusion` inversion.
+
+### Deliberate differences, recorded
+
+1. The infuser feed stays `blocked(is_infusable)` (slice 37's ruling): the level is set by the
+   saved NBT (a command or a data pack).
+2. The controller's level rides the block entity compound only; the item seed
+   (`applyImplicitComponents`) of the movers' items is not carried, as slice 37 recorded for the
+   Builder's `collectImplicitComponents` half.
+
+### Red -> green (hosted)
+
+- **Red** run `50501727265` (push-triggered, v0.2.32 tree): `fmt` EXIT:0; `cargo test`
+  `EXIT:101` - exactly the new API: `error[E0061]: this function takes 2 arguments but 3
+  arguments were supplied` on `controller_line([9, 100, 10], 99_250, 128)` and
+  `controller_line([9, 100, 10], 100_000, 0)`; the e2e job is skipped by the `needs: ladder`
+  gate.
+- **Green attempt** run `50502680795`: the ladder failed at `cargo fmt --check` (`EXIT:1`) on
+  one import-list wrapping in `support.rs` (host-side rustfmt is banned, so the diff was
+  applied by hand); no production change.
+- **Green** run `50534413306`: ladder success, `169 passed; 0 failed`, fmt/clippy `EXIT:0`
+  (0 warnings), package x2 byte-identical `208120 B` sha256
+  `e6978f2bde80f82ab59c6a03b7833f7750e290ba1cc4ae4c4b358849c41f56c0`, `CHECK_EXIT=0`,
+  `FITS_EXIT=0`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1` `EXIT:1`.
+- **SELFTEST=moverinfusion** run `50537464868` (`-f selftest_name=moverinfusion`): default leg
+  `PASS` + `EXIT:0`; inverted leg `FAIL: the infused mover controller spent 750 FE; expected
+  the plain 1000 (selftest: must fail)` + `EXIT:1`.
+
+### In game (0.2.33, hosted)
+
+Quoted from run `50534413306`'s `e2e-human.log`:
+
+```
+== MOVER INFUSION: the controller's own saved level scales its FE per move ==
+infusion controller charge: charged Mover Controller at -12 101 -14: 0 -> 100000 FE (inserted 100000)
+infusion source card: vehicle card loaded
+infusion controller before: Controller at -12 101 -14: 100000/100000 FE, 750 FE/move, infusion 0.5
+infusion move: move: -12 101 -17 -> -8 101 -17, 4 ticks, 750 FE
+infusion controller after: Controller at -12 101 -14: 99250/100000 FE, 750 FE/move, infusion 0.5
+infusion controller spent: 750 FE (before 100000, after 99250)
+```
+
+The rig is a second controller/mover pair on its own platform with the saved level merged
+(`/data merge block <pos> {infusable:128}`, factor 0.5) and a NoAI cow on the source mover; the
+same 4-tick move the plain rig charged 1000 FE for spends 750. Every assertion can fail:
+`SELFTEST=moverinfusion` expects the plain 1000 and exits 1 on the measured 750 (run
+`50537464868`: `FAIL: the infused mover controller spent 750 FE; expected the plain 1000
+(selftest: must fail)` + `EXIT:1`).
+
+### Coverage - the mover infusion family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| the level is the controller's own saved `infusable` int (`IInfusable.getInfusedFactor`) | **tested** | unit `the_mover_controllers_readout_names_its_infusion_factor`; in game: `infusion 0.5` merged, `infusion 0` plain |
+| the fee `(int)(1000 * (2-f)/2)` | **tested** | unit `the_movers_power_per_move_is_the_jars_thousand_fe_at_infusion_zero` (750 at 0.5, 500 at 1.0, 0 at 2.0); in game: the 4-tick move spends 750, not 1000 |
+| the readout | **tested** | unit: `99250/100000 FE, 750 FE/move, infusion 0.5`; in game: `750 FE/move, infusion 0.5` |
+| the infuser feed | **`blocked(is_infusable)`** | slice 37's ruling: the sibling port accepts only its own item |
+| the movers' item-level seed | **not carried** | difference 2 |
+
+### Ladder (0.2.33, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new API's compile (E0061 x2) | run `50501727265` `unit.log` |
+| unit tests | `169 passed; 0 failed` | run `50534413306` `unit.log` |
+| lints | `EXIT:0`, 0 warnings | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `208120 B`, sha256 `e6978f2b...`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=moverinfusion` | `FAIL: the infused mover controller spent 750 FE; expected the plain 1000 (selftest: must fail)` + `EXIT:1` | run `50537464868` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 26 frame(s), sha256 50534413306 f67508f4 01986e9f b1d65af6 e69614fc 227351f6 a4cd0263 04f41679 28bd50d1 d1a3e90b 734e34cc baaf0c9f a90723df 5050b9d0 50537464868 f207a1dc bb0e699d 386f07b4 a10eb07b b15711bf cf1e5d33 839a43ce fb44434b 7404cde9 8200257d 679964c4 6b2219a2 e3ff79f0, verdict recorded (both runs' 13 frames agree with their parsed assertions: the GUI's card slot and green FE bar, the HUD bar at 9/27, 27/27 and absent looking away, the hilight boxes at partial 18/27, full and absent, and the projector's scan hologram, purple formula planes, 45-cell ghost, grey planes, purple models-off and teal models-on; no frame is of the mover-infusion legs, whose proof is parsed text), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 - GH queued: active 23 >= limit 20; Cloudflare ineligible (platform boundary: cannot run cargo ladder/Minecraft e2e); Sengi unavailable (credits-exhausted); Groundbox unavailable (quota-exhausted); CircleCI token invalid/suspended; the green leg was a push-triggered run and the family SELFTEST a manual workflow_dispatch on the same backend); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 40 (0.2.34, 2026-12-20) - the space chamber controller's infused level
+
+The family this slice answers: gap 10's last line, the chamber half (slice 39's coverage table,
+the room half after the movers). Class `content`, tier `deep`, as every slice. Pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher 0.2.110. The jar is
+the same artefact slices 26/27/29/30/32/34-39 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B,
+sha256 `d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Gate log:
+`../_shared/evidence/rftoolsbuilder-topup/gate-chamberinfusion-7ec3f5b.log` (reproduced by
+`gate-chamberinfusion.sh`).
+
+### The jar, measured (the chamber has no infusable of its own)
+
+The brief asks whether `SpaceChamberControllerTileEntity` carries its own `DefaultInfusable`
+under the `infusable` key. **The artefact says no**, so the port reads the executor's level:
+
+- `SpaceChamberControllerTileEntity` extends `GenericTileEntity` with only `minCorner` and
+  `maxCorner` saved; `javap -p` lists no `infusable` field, and the whole jar's infusable scan
+  (`grep` over every class's constant pool) names eight classes - the Builder, the shield
+  projector, the mover controller, the vehicle builder and the four scanner-module blocks - and
+  no chamber class.
+- The chamber copy cost lives in `BuilderTileEntity.copyBlock`: it reads the **Builder's**
+  `DefaultInfusable.getInfusedFactor()` and computes
+  `(int)(builderRfPerOperation * dimensionCost * (4 - factor) / 4)` per cell (bytecode
+  `fconst 4.0`, `fsub`, `fdiv`, `d2i`).
+- This port runs the chamber operation from the controller's command and pays from the
+  controller's buffer (slice 12's recorded simplification), so the controller is the executor
+  stand-in and its saved compound is where the factor is read. That is the only difference from
+  the jar's reading, and it is the same key (`infusable`) the Builder writes.
+
+### What the port carries
+
+- `ChamberStatus.infused` and the `chamberstatus` line's `, infusion <factor>` tail, in the
+  Builder's own `infusion_factor` format.
+- `support::chamber_run` reads `infusable` from the controller's compound with the existing
+  `infused_of` (clamped to 256, a non-int reads 0) and prices the pass with
+  `chamber_cost(infusion_factor(infused)) * 27`; `chamber_status` passes the level into the line.
+- Two new unit tests (171 total, was 169).
+
+### Deliberate differences, recorded
+
+1. The factor is the controller's, not the executing Builder's: slice 12 runs the operation
+   from the controller's command (its buffer, its saved data).
+2. The infuser feed stays `blocked(is_infusable)` (slice 37's ruling): the level is set by a
+   command or a data pack.
+
+### Red -> green (hosted)
+
+- **Red** (run `50544872240`, push-triggered): `fmt` EXIT:0; `cargo test` `EXIT:101` - exactly
+  the new API: `error[E0560]: struct runtime::ChamberStatus has no field named infused` twice;
+  the e2e job is skipped by the `needs: ladder` gate.
+- **Fmt-only red** (run `50545932009`): the ladder failed at `cargo fmt --check` (`EXIT:1`) on
+  the runtime import list's wrapping (host-side rustfmt is banned, so the diff was applied by
+  hand); no production change.
+- **Green** (run `50547437841`): ladder success, `171 passed; 0 failed`, fmt/clippy `EXIT:0`
+  (0 warnings), package x2 byte-identical `208375 B` sha256
+  `cc523ea9dd649c5fa9672b6bda0d2e5f48a3bd3b7c48d8ee703603b2f6c4e103`, `CHECK_EXIT=0`,
+  `FITS_EXIT=0`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1` `EXIT:1`.
+- **SELFTEST=chamberinfusion** (run `50551095118`, `-f selftest_name=chamberinfusion`): default
+  leg `PASS` + `EXIT:0`; inverted leg `FAIL: the infused chamber spent 11799 FE; expected the
+  plain 13500 (selftest: must fail)` + `EXIT:1`.
+
+### In game (0.2.34, hosted)
+
+Quoted from run `50547437841`'s `e2e-human.log` (the source volume had already been cleared by
+the earlier chamber phase, so the pass acts on 0 blocks; the charge is per pass, 27 cells):
+
+```
+== CHAMBER INFUSION: the controller's saved level scales one 3x3x3 pass ==
+chamber infusion charge: charged Space Chamber Controller at -14 101 -19: 73000 -> 100000 FE (inserted 27000)
+chamber infusion before: Space Chamber Controller at -14 101 -19: Copy mode, 27 cells, offset 6 0 0, 9 acted, 100000 FE, infusion 0.5
+chamber infusion move: Space Chamber Controller at -14 101 -19: Move mode, 27 cells, offset 6 0 0, 0 acted, 88201 FE, infusion 0.5
+chamber infusion after: Space Chamber Controller at -14 101 -19: Move mode, 27 cells, offset 6 0 0, 0 acted, 88201 FE, infusion 0.5
+chamber infusion spent: 11799 FE (before 100000, after 88201)
+```
+
+The controller is charged to 100000 FE and its saved level merged (128 of 256, factor 0.5);
+one MOVE pass spends `(int)(500 x 3.5 / 4) x 27 = 437 x 27 = 11799`, where the plain pass is the
+unit-tested `500 x 27 = 13500`. Every assertion can fail: `SELFTEST=chamberinfusion` expects the
+plain 13500 and exits 1 on the measured 11799 (run `50551095118`: `FAIL: the infused chamber
+spent 11799 FE; expected the plain 13500 (selftest: must fail)` + `EXIT:1`).
+
+### Coverage - the chamber infusion family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| the level is the executor's saved `infusable` int (`IInfusable.getInfusedFactor`) | **tested** | unit `the_chamber_readout_names_its_infusion_factor`; in game: `infusion 0.5` merged, `infusion 0` plain |
+| the per-cell cost `(int)(500 x (4-f) / 4)` | **tested** | unit `a_half_infused_chamber_cell_costs_the_jars_four_thirty_seven` (437, 11799); in game: 11799 for 27 cells |
+| the readout | **tested** | unit: `..., 986500 FE, infusion 0.5`; in game: `infusion 0.5` before and after the pass |
+| the jar's executor (the Builder's own factor) | **tested through the stand-in** | the controller is the executor in this port (slice 12), read at the same `infusable` key; difference 1 |
+| the infuser feed | **`blocked(is_infusable)`** | slice 37's ruling: the sibling port accepts only its own item |
+
+### Ladder (0.2.34, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new API's compile (E0560 x2) | run `50544872240` `unit.log` |
+| fmt-only red | `EXIT:1` at `cargo fmt --check` | run `50545932009` `fmt.log` |
+| unit tests | `171 passed; 0 failed` | run `50547437841` `unit.log` |
+| lints | `EXIT:0`, 0 warnings | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `208375 B`, sha256 `cc523ea9...`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=chamberinfusion` | `FAIL: the infused chamber spent 11799 FE; expected the plain 13500 (selftest: must fail)` + `EXIT:1` | run `50551095118` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 26 frame(s), sha256 50547437841 fa40fc97 b5d68584 b947ee3e 7475a6fc 1304a831 31521bb0 9784b1ec 38f14551 52cc9d92 85618bf7 475c2bb4 05d13158 01f85fe7 50551095118 94017af5 fc8bdef1 85081cdc c284866c fe659807 30f8a3ce 52c6889a 657fe387 ab5e7022 6df1bc11 4e50d9a5 5b50ff73 2d267fde, verdict recorded (both runs' 13 frames agree with their parsed assertions: the HUD bar at 9/27, 27/27 and absent looking away, the hilight boxes at partial, full and absent, the Builder GUI's card slot, green FE bar and Restart button, and the projector's scan hologram, purple formula planes, grey planes, purple models-off vs teal models-on and 45-cell ghost; no frame is of the chamber-infusion leg, whose proof is parsed text), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 - GH primary under its 20-job limit at route time; Sengi unavailable (credits-exhausted), Groundbox unavailable (quota-exhausted); the green leg was a push-triggered run on test/github-actions-rftoolsbuilder and the family SELFTEST a manual workflow_dispatch on the same backend); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 41 (0.2.35, 2026-12-21) - the space chamber's Collect and Back
+
+The family this slice answers: slice 12's coverage row *"Back / Collect modes | **not ported** |
+named in `BuilderMode`, refused by `chamber_plan` - no destination-side repository in this
+package"*. Class `content`, tier `deep`, as every slice. Pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher 0.2.110. The jar is
+the same artefact slices 26/27/29/30/32/34-40 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B,
+sha256 `d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`. Gate log:
+`../_shared/evidence/rftoolsbuilder-topup/gate-collectback-7ec3f5b.log` (reproduced by
+`gate-collectback.sh`): both campaign gates exit 0, `main`'s newest entry is 0.2.34 and no
+`submit/rftoolsbuilder-*` PR is open, so this slice is 0.2.35.
+
+### The jar, measured (the repository is a channel registry; the modes are item-collect and swap)
+
+- `SpaceChamberRepository` is a **world saved data** (`AbstractWorldData`, name
+  `RFToolsSpaceChambers`) mapping a channel id to `SpaceChamberChannel {dimension, minCorner,
+  maxCorner}` - a registry of chamber regions, not a store of blocks.
+- `SpaceChamberControllerTileEntity` saves only `minCorner`/`maxCorner` (and has no
+  `DefaultInfusable`, slice 40).
+- `BuilderTileEntity.tickServer`: `MODE_COLLECT` calls `collectItems(level)`; every other mode
+  runs `handleBlock` up to `2 + factor x 40` times a tick.
+- `collectItems` pulls **item entities and XP orbs** in the volume into the Builder's own
+  inventory (`collectItem`, `collectXP`).
+- `handleBlock`'s switch: `MODE_COPY` -> `copyBlock(src, dst)`; `MODE_MOVE` ->
+  `moveBlock(src, dst)`; `MODE_SWAP` -> `moveBlock(dst, src)`; `MODE_BACK` ->
+  `swapBlock(src, dst)` + `swapEntities(src, dst)` - Back is the inverse of Move, with the
+  destination acting as the store.
+
+### What the port carries
+
+The brief defines this package's shape: a controller-side repository; `Collect` stores the
+source volume there and clears it; `Back` writes it back. The jar meanings above are recorded
+as deliberate differences (this port has no Builder-side card walk and no inventory half to
+collect items into), not as fidelity.
+
+- `runtime::ChamberPlan` gains `store`/`restore`; `chamber_plan` now returns the plan directly
+  (all five modes are carried) and `ChamberMode::count_word` names the count
+  (`acted`/`stored`/`restored`); `chamber_line` prints Collect/Back without an offset because
+  they work the source alone.
+- `support.rs`: the controller's saved repository (`store`: a list of `{x,y,z,state,data}`),
+  `store_cells` (the canonical state string and the block entity's saved compound per non-air
+  cell), `restore_cells` (parse the state back with `block_state_id`, `set_block`,
+  `replace_data`) and the Collect/Back branches in `chamber_run`. `Back` with an empty store
+  changes nothing and pays nothing; a completed `Back` consumes the store.
+- Two new unit tests (173 total, was 171).
+
+### Deliberate differences, recorded
+
+1. The repository is the **controller's saved compound**, not the jar's world saved data
+   keyed by channel (this package has no channel field).
+2. The jar's Collect gathers items and XP into the Builder's inventory; this port stores
+   **blocks and block-entity compounds** and clears them (the brief's assertion).
+3. The jar's Back swaps source and destination; this port restores the collected cells to
+   their own positions and consumes the store (a one-shot undo).
+4. Entities in the volume are not stored by Collect.
+5. Collect/Back pay the same 27-cell pass cost as Copy/Move/Swap (slice 12's model); an
+   empty-store Back pays nothing.
+
+### Red -> green (hosted)
+
+- **Red** (run `50715983232`, push-triggered, v0.2.34 tree): `fmt` EXIT:0; `cargo test`
+  `EXIT:101` - exactly the new API: `error[E0609]: no field ... on type Option<ChamberPlan>`
+  (21) and `error[E0599]: no method named count_word`; the e2e job is skipped by the
+  `needs: ladder` gate.
+- **Fmt-only red** (run `50717584260`): the ladder failed at `cargo fmt --check` (`EXIT:1`) on
+  one `set_block` wrap in `restore_cells` (host-side rustfmt is banned, so the diff was applied
+  by hand); no production change.
+- **Compile red** (run `50718358496`): `error[E0308]` at `state.block() == air` -
+  `block_key` returns `Option<BlockKey>`; `fmt` EXIT:0, `unit` `EXIT:101`.
+- **Green** (run `50720359613`): ladder success, `173 passed; 0 failed`, fmt/clippy `EXIT:0`
+  (0 warnings), package x2 byte-identical `210645 B` sha256
+  `f8530fb947c74af7d806a8d646d69754ea5148f3caafd8e4f1d519565c682cca`, `CHECK_EXIT=0`,
+  `FITS_EXIT=0`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1` `EXIT:1`.
+- **Known grayscale flake, re-run** (run `50724132171`): the default leg failed at the
+  recorded projector pixel flake (`FAIL: purple planes survived grayscale on: 13438 of 72890
+  purple pixels remain`, bbox running to the bottom of the screen - the magenta projector
+  block and the player sleeve inside it; the flake notes line 4739 records). No assertion was
+  weakened; the run was re-dispatched.
+- **SELFTEST=chamberback** (run `50731048771`): default leg `PASS` + `EXIT:0`; inverted leg
+  `FAIL: the chamber restored 27 stored cells; expected the empty store's 0 (selftest: must
+  fail)` + `EXIT:1`.
+
+### In game (0.2.35, hosted)
+
+Quoted from run `50720359613`'s `e2e-human.log`:
+
+```
+== SPACE CHAMBER COLLECT/BACK: collect stores the source volume and clears it; back restores it ==
+collect Builder charge: charged Builder at -14 101 -23: 0 -> 5000 FE (inserted 5000)
+collect chamber charge: charged Space Chamber Controller at -14 101 -19: 88201 -> 100000 FE (inserted 11799)
+chamber back (nothing collected): Space Chamber Controller at -14 101 -19: Back mode, 27 cells, 0 restored, 100000 FE, infusion 0.5
+chamber collect: Space Chamber Controller at -14 101 -19: Collect mode, 27 cells, 27 stored, 88201 FE, infusion 0.5
+collect cleared to air: 27 of 27
+chamber back: Space Chamber Controller at -14 101 -19: Back mode, 27 cells, 27 restored, 76402 FE, infusion 0.5
+back restored stone cells: 26 of 26 (one cell is the Builder)
+restored Builder: Builder at -14 101 -23: energy 5000/1000000 FE, spent 0 FE, build 500 FE/cell, quarry 300 FE/cell, void 250 FE/cell, skip 50 FE/cell, infusion 0, filter skipped 0 FE
+```
+
+The control Back (empty store) reports 0 restored and leaves the source untouched; Collect
+stores all 27 non-air cells and the source reads 27 air cells; Back writes 26 stone plus the
+Builder back with its saved 5000 FE compound. Every assertion can fail:
+`SELFTEST=chamberback` expects the empty store's 0 after a real collect and exits 1 on the
+measured 27 (run `50731048771`: `FAIL: the chamber restored 27 stored cells; expected the
+empty store's 0 (selftest: must fail)` + `EXIT:1`).
+
+### Coverage - the Collect/Back family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| the five `BuilderMode` names and their plan | **tested** | unit `collect_stores_the_source_and_back_restores_it`; in game: `Collect mode` / `Back mode` in the parsed replies |
+| Collect stores and clears | **tested** | unit: `store` + `clear_source`; in game: `27 stored`, 27 air cells read back |
+| Back restores to the recorded positions | **tested** | unit: `restore`; in game: `27 restored`, 26 stone + the Builder |
+| the block-entity saved compound | **tested** | in game: the restored Builder reads `energy 5000/1000000 FE` |
+| the readout words and counts | **tested** | unit `the_collect_and_back_readouts_name_their_counts`; in game: `Collect mode, 27 cells, 27 stored` |
+| the empty-store control | **tested** | in game: `Back mode, 27 cells, 0 restored`, source unchanged |
+| the jar's Collect (items/XP into the Builder) | **not carried** | difference 2: the port stores blocks |
+| the jar's Back (swap source/destination) | **not carried** | difference 3: the port restores the store |
+| the jar's `SpaceChamberRepository` (world channel registry) | **not carried** | difference 1: the controller compound is the repository |
+| entities in Collect | **not carried** | difference 4 |
+
+### Ladder (0.2.35, hosted)
+
+| Step | Result | Evidence |
+|---|---|---|
+| red | `EXIT:101` at the new API's compile (E0609 x21, E0599) | run `50715983232` `unit.log` |
+| fmt-only red | `EXIT:1` at `cargo fmt --check` | run `50717584260` `fmt.log` |
+| compile red | `EXIT:101` (E0308) | run `50718358496` `unit.log` |
+| unit tests | `173 passed; 0 failed` | run `50720359613` `unit.log` |
+| lints | `EXIT:0`, 0 warnings | `clippy.log` |
+| formatting | `EXIT:0` | `fmt.log` |
+| package x2 | `210645 B`, sha256 `f8530fb9...`, `BUILD_CMP=identical` | `package-manifest.txt` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits at the pin | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| `SELFTEST=1` | `EXIT:1` | `e2e-selftest-1.log` |
+| `SELFTEST=chamberback` | `FAIL: the chamber restored 27 stored cells; expected the empty store's 0 (selftest: must fail)` + `EXIT:1` | run `50731048771` `e2e-selftest.log` |
+| package gate | `verify-sdk-package.py rftoolsbuilder` 1/1 | `package-deployed.txt` |
+
+Visual: screenshots read-open 13 frame(s), sha256 cced885f 8b5c8493 43880679 dc1ebf04 14735e6b 7bcb98f6 a544b7a7 86511234 4cc4f9cf bc995939 54a69e4a febda96c a29caf74, verdict recorded (the green run's 13 frames each agree with their parsed assertions: the Builder GUI's two slots and green FE bar, the HUD bar at 9/27, 27/27 and absent, the hilight boxes at partial, full and absent, and the projector's scan hologram, purple formula plane, grey plane, purple models-off vs teal models-on and 45-cell ghost; no frame is of the Collect/Back leg, whose proof is parsed text), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 - GH queued behind the backlog at dispatch, Sengi unavailable (credits-exhausted), Groundbox unavailable (quota-exhausted); the green leg was a push-triggered run on test/github-actions-rftoolsbuilder and the family SELFTEST a manual workflow_dispatch on the same backend); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 42 (0.2.36, 2026-12-22) - the chamber's entity mode and `isMovable`
+
+The family this slice answers, verbatim from gap 5 after slice 41: *"The chamber's entity
+modes, `isMovable` and support blocks remain out."* It is gap 5's remainder and the slice-41
+coverage table's last jar-side rows. Class `content`, tier `deep`, as every chamber slice: the
+same controller block entity and command, no new block, item, renderer, recipe or dimension.
+Pin `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher 0.2.110. The jar
+is the same artefact slices 26/27/29/30/32/34-41 read: `rftoolsbuilder-1.21-7.0.8.jar`,
+1,054,376 B, sha256 `d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`.
+Registry state at the gate: `main`'s newest entry is 0.2.34 and open PR #3484 carries
+0.2.35, so this slice is 0.2.36 (`licence-gate.py` exit 0, MIT; `dispatch-gate.py` exit 0,
+"OURS on main" -> Update, never Add). No PR was opened or appended by this slice.
+
+### The jar reading
+
+- `BuilderData.Flags.entityMode` defaults **off** (`DEFAULT_FLAGS`).
+  `BuilderTileEntity.handleBlock` dispatches `MODE_COPY` -> `copyBlock`, `MODE_MOVE` ->
+  `moveBlock`, `MODE_SWAP` -> `moveBlock` with the ends reversed, and calls
+  `moveEntities`/`swapEntities` only when the flag is on. Copy and Collect have no entity
+  call; Back has a `swapEntities`.
+- `isMovable` is `BlockInformation.getBlockLevel(block) != STATUS_ERROR`; a `STATUS_ERROR`
+  cell refuses the operation. `SupportBlock.SupportStatus` is `ok`/`warn`/`error`, and its
+  `max` keeps the worst observation of a volume.
+
+### What the port carries
+
+- `runtime.rs`: `ChamberPlan.move_entities` (Move and Swap), `EntityMove::{None,Forward,Swap}`,
+  `chamber_entity_move(mode, entity_mode)` (the flag gates the entity half; Copy/Collect/Back
+  have none), `parse_entity_mode` (`on`/`off` and the jar's `true`/`false`), `SupportStatus`
+  (`serialized`, `max`) and `chamber_cell_support(air, own_machine)` (air ok, this package's
+  machine error, anything else warn). Two new tests (175 total, was 173).
+- `support.rs`: the `entityMode` byte saved on the controller (`K_CHAMBER_ENTITY_MODE`; the pass
+  runs from the controller, slice 40's executor stand-in), `/rftoolsbuilder chamberentity <pos>
+  [on|off]` (read or write), `volume_entities` + `teleport_entities` (both volumes' lists are read
+  before any teleport, so a Swap cannot chase its own writes) and `chamber_volume_support` over
+  the source and, for Copy/Move/Swap, the destination - refused **before** the FE buffer is
+  touched.
+- `tools/e2e.sh`: the SPACE CHAMBER ENTITY phase (the off pass leaves the cow, the on pass
+  carries it, an unmovable controller refuses with both ends and the FE unchanged),
+  `SELFTEST=chamberentity`, the header/summary text.
+
+### Deliberate differences, recorded
+
+1. The `entityMode` flag is saved on the **controller** that executes the pass; the jar keeps
+   it in the executing Builder's `BuilderData.Flags` (slice 40's executor stand-in).
+2. `isMovable` is reduced to **this package's chamber controller**: the jar's
+   `BlockInformation` classifies every block, and another mod's machine cannot be classified
+   from this package. An ordinary block is `warn` and is overwritten as before.
+3. Only `error` refuses; a `warn` cell is moved over exactly as before (the status is not
+   printed).
+4. Back's `swapEntities` is not carried: this port's Back restores a store that holds no
+   entities (slice 41, difference 4).
+5. The entity rig clears the whole source volume before filling its floor: the Back phase
+   restores the upper layers, and a leftover cell made the `9 acted` assertion read 27 - a
+   harness defect found and fixed, not a product change.
+
+### Red -> green (hosted)
+
+- **Red** (run `50791159294`, push-triggered): `fmt` EXIT:0; `cargo test` `EXIT:101` - exactly
+  the new API: `error[E0425]: cannot find function` `parse_entity_mode` x5,
+  `chamber_cell_support` x4, `chamber_entity_move` x2 and `error[E0433]: cannot find type
+  EntityMove` x6, "due to 17 previous errors"; the e2e job is skipped by the `needs: ladder` gate.
+- **Fmt red** (run `50795044566`): `cargo fmt --check` `EXIT:1` (three wraps in support.rs);
+  applied by hand (host-side rustfmt is banned).
+- **Clippy red** (run `50798300566`): `redundant closure` at support.rs:4255 under
+  `-D warnings`; the unit job in the same run was `175 passed; 0 failed`.
+- **E2e red** (run `50811095772`, `SELFTEST=chamberentity`): the ladder was green (175 passed,
+  fmt/clippy 0 warnings, the package built), but the default e2e failed at
+  `FAIL: the entity-off move reply was not parsed: Space Chamber Controller at -14 101 -19:
+  Move mode, 27 cells, offset 6 0 0, 27 acted, 88201 FE, infusion 0.5` - the source volume still
+  held the Back phase's restored upper layers, so the rig, not the product, was short
+  (difference 5). No PASS line.
+- **Green** (run `50939711489`, push-triggered): ladder success, `175 passed; 0 failed`,
+  fmt/clippy `EXIT:0` (0 warnings), package built twice byte-identically `213326 B` sha256
+  `b4de60b885074bac6948fde3cc905c42af2bf22297009a74a78865e596fd7b9d`, `CHECK_EXIT=0`,
+  `FITS_EXIT=0`, e2e `PASS` + `EXIT:0`, inverted `SELFTEST=1` `FAIL: built 24 cells, expected 25
+  (selftest, must fail)` + `EXIT:1`. `gh-slice.sh mirror` deployed the package and
+  `verify-sdk-package.py rftoolsbuilder` reads 1/1 (106 entries).
+
+### In game (0.2.36, hosted)
+
+Quoted from run `50939711489`'s `e2e-human.log`:
+
+```
+== SPACE CHAMBER ENTITY: the entity mode gates the cow; an unmovable machine refuses the pass ==
+entity source Builder charge: charged Builder at -12 101 -21: 0 -> 5000 FE (inserted 5000)
+entity chamber charge: charged Space Chamber Controller at -14 101 -19: 76402 -> 100000 FE (inserted 23598)
+entity mode (off): Space Chamber Controller at -14 101 -19: entity mode off
+entity-off move: Space Chamber Controller at -14 101 -19: Move mode, 27 cells, offset 6 0 0, 9 acted, 88201 FE, infusion 0.5
+entity-off cow at source: 1; at destination: 0
+entity source Builder re-charge: charged Builder at -12 101 -21: 0 -> 5000 FE (inserted 5000)
+entity mode (on): Space Chamber Controller at -14 101 -19: entity mode on
+entity-on move: Space Chamber Controller at -14 101 -19: Move mode, 27 cells, offset 6 0 0, 9 acted, 76402 FE, infusion 0.5
+entity-on cow at source: 0; at destination: 1
+unmovable move: the chamber contains an unmovable machine
+unmovable source stone: 25 -> 25; destination air: 27 -> 27; FE: 76402 -> 76402
+```
+
+The off pass moved the blocks (9 acted) and left the NoAI cow at the source (1) with none at
+the destination; the on pass carried it (source 0, destination 1). The controller placed inside
+the source was refused with the exact words, and the source stone (25), destination air (27)
+and the controller's FE (76402) all read back unchanged. Every assertion can fail:
+`SELFTEST=chamberentity` requires the off pass to have moved the cow, so on a correct port it
+ends in `FAIL` + `EXIT:1`.
+
+### Coverage - the entity-mode / isMovable family (ruling 2026-11-20)
+
+| family | status | proof |
+|---|---|---|
+| the `entityMode` flag and its default off | **tested** | unit `the_entity_mode_gates_the_chambers_entity_move`; in game `/chamberentity` reads `entity mode off` then `on` |
+| Move/Swap carry the volume's entities, Copy/Collect/Back do not | **tested** | unit: the five-mode table; in game: the on pass moved the cow, the off pass did not |
+| the saved flag on the controller | **tested** | in game: the flag is written and read back between the two passes |
+| `entities_in` + `teleport_to` | **tested** | in game: source 1 -> 0 and destination 0 -> 1 for the NoAI cow |
+| `isMovable` (`SupportStatus`) over a volume | **tested** | unit `a_chamber_cell_is_ok_warn_or_unmovable`, `the_support_status_max_is_error_over_warn_over_ok`; in game: `the chamber contains an unmovable machine` |
+| a refusal changes nothing | **tested** | in game: source stone 25 -> 25, destination air 27 -> 27, FE 76402 -> 76402 |
+| `SELFTEST=chamberentity` | **tested** | run `50951635318`: default leg `PASS` + `EXIT:0`; inverted leg `FAIL: the chamber kept the cow with the entity mode off; expected it moved (selftest: must fail)` + `EXIT:1` (the off move reads `9 acted` and the cow stays, so the inverted expectation is the only thing that fails) |
+| the jar's whole-block `BlockInformation` classification | **not carried** | difference 2: only this package's controller is an error |
+| Back's `swapEntities` | **not carried** | difference 4 |
+| support blocks | **not carried** | gap 5's remainder |
+
+Visual: screenshots read-open 13 frame(s), sha256 a3c9249f ea54904c 33999a41 f57d0602 780304bd b927bfa7 324a04f2 571f6560 cfcba795 5a3a22a8 f448c712 158bf1cc d55bc49f, verdict recorded (the green run's 13 frames each agree with their parsed assertions: the Builder GUI's two slots and FE bar, the HUD bar at 9/27, 27/27 and absent, the hilight boxes at partial, full and absent, and the projector's scan hologram, purple formula plane, grey plane, purple models-off vs teal models-on and 45-cell ghost; no frame is of the chamber entity leg, whose proof is parsed text), PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 43 (audit-only re-gate, no version, 2026-12-22) - the chamber entity mode / isMovable surface re-confirmed at 7ec3f5b
+
+The family this slice answers, verbatim from the brief: *"the chamber's entity mode and
+`isMovable` (gap 5's remainder; the slice-41 coverage table's last jar-side rows)"* - the family
+slice 42 (0.2.36) implemented and proved. This is a respawn re-gate of that dispatch: the slice
+has since landed (its package is delivered and published), so no product byte is expected to
+change and none did. Class `content`, tier `deep`, as every slice. Pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins `e59da90...`, launcher 0.2.110, Rust 1.99.1.
+The jar is the same artefact slices 26-42 read: `rftoolsbuilder-1.21-7.0.8.jar`, 1,054,376 B,
+615 entries, sha256 `d08cd08993d5327893014b765d0c2adcb9a4b88823f71b2b24f9dd0540644617`.
+
+### Gate first (fresh, 2026-12-22)
+
+| Check | Result |
+|---|---|
+| `licence-gate.py rftoolsbuilder` | `rftoolsbuilder: MIT  status=ported -> dispatchable`, exit 0 |
+| `dispatch-gate.py rftoolsbuilder` | `licence -> MIT: ok`; `registry -> OURS on main (status=ported): publish an Update, never an Add`, exit 0 |
+| registry `main` head | newest `[[versions]]` entry is **0.2.36**, sha256 `b4de60b8...` - the delivered package itself |
+| open `submit/rftoolsbuilder-*` PR | none (`gh pr list --state open --search rftoolsbuilder` -> `[]`) |
+| manifest | `horizon-mod.toml` version **0.2.36**; `[native]` game 26.3, horizon `7ec3f5b46c...`, mixins `e59da90...` |
+| delivered package | **213,326 B**, sha256 `b4de60b885074bac6948fde3cc905c42af2bf22297009a74a78865e596fd7b9d` |
+| jar census | `unzip -l`: 615 entries; the chamber classes present (`SpaceChamberControllerTileEntity.class` 7,344 B, `BlockInformation.class` 6,097 B, `BuilderData$Flags.class` 2,285 B) |
+
+### Pin-gated surface at 7ec3f5b (exact symbol greps)
+
+`ports/_shared/sdk/7ec3f5b/surface.json` (the catalogue) and its `api-source/`:
+
+| Symbol the family calls | 7ec3f5b surface | api-source |
+|---|---|---|
+| `LevelRef::entities_in` | `handle:LevelRef::entities_in` - `fn entities_in(self, _: &dyn Host, _: [f64; 3], _: [f64; 3]) -> Option<Vec<EntityRef>>` | `horizon-mod-vocab/generated/mod_api_generated_host.rs:1990` |
+| `EntityRef::teleport_to` | `handle:EntityRef::teleport_to` - `fn teleport_to(self, _: &mut dyn ServerHost, _: [f64; 3], _: Option<[f32; 2]>) -> bool` | `mod_api_generated_host.rs:1313` |
+| `BlockEntityRef::replace_data` | `handle:BlockEntityRef::replace_data` - `fn replace_data(self, _: &mut dyn ServerHost, _: Compound) -> Result<bool, BlockEntityError>` | `mod_api_generated_host.rs:92` |
+| `LevelHost::block_state_id` | `method:LevelHost::block_state_id` - `fn block_state_id(&self, _: &str) -> Option<BlockState>` | `horizon-mod-vocab/src/host/block_states.rs:25` |
+
+The consumers in the port: `src/runtime.rs:3428` (`SupportStatus`), `:3518` (`EntityMove`),
+`:3530` (`chamber_entity_move`), `:3543` (`parse_entity_mode`), `:3555`
+(`chamber_cell_support`); `src/support.rs:282` (`K_CHAMBER_ENTITY_MODE`), `:2361`/`:4163`
+(`entities_in`), `:2369`/`:4196` (`teleport_to`), `:4009` (`chamber_volume_support`),
+`:4276-4344` (`chamber_run`), `:4517` (`chamberentity`). All four symbols are present - nothing
+in this family is `blocked(<symbol>)`.
+
+### Pre-edit harness check (owner ruling 2026-12-19)
+
+`ports/rftoolsbuilder/tools/e2e.sh` launches the game with `--offscreen` (line 419) and captures
+frames with `ctl screenshot` at 13 call sites (1585, 1597, 1713, 2560, 2569, 2591, 2651, 2827,
+2971, 2989, 3122, 3135, 3220); there is no `SHOT_DIR` variable, the shots go to explicit paths.
+Nothing to add or fix - and no in-game leg ran here to capture into.
+
+### Product evidence (the family's hosted proof, quoted not re-run)
+
+The delivered bytes are exactly the package run `50939711489` built and verified
+(`package-manifest.txt`: `PACKAGE_SIZE=213326`, `PACKAGE_SHA256=b4de60b8...`,
+`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0`, `SDK_PIN=7ec3f5b46c...`) and
+`gh-slice.sh mirror` deployed (`PACKAGE_DEPLOYED ... size=213326 sha256=b4de60b8...`):
+
+- ladder: `test result: ok. 175 passed; 0 failed` (`unit.log`); `fmt.log`/`clippy.log` `EXIT:0`
+  (0 warnings).
+- default e2e: `PASS` + `EXIT:0` (`e2e-human.log`), the PASS line carrying the family's
+  assertions: *"a space chamber pass with the entity mode off moves its 3x3x3 blocks while
+  leaving the NoAI cow in the source and the mode on carries it to the destination, and a chamber
+  controller inside the source refuses the pass with 'the chamber contains an unmovable
+  machine' and both ends and the FE unchanged"*; `SHOT_GATE=PASS frames=13`.
+- inverted `SELFTEST=chamberentity` (run `50951635318`): `FAIL: the chamber kept the cow with the
+  entity mode off; expected it moved (selftest: must fail)` + `EXIT:1`.
+
+No new hosted dispatch was made: the bytes are identical to the already-verified and
+already-published 0.2.36, so a re-run would only duplicate run `50939711489`. This is a respawn
+re-gate (duplicate report), no new publication.
+
+### Ladder (audit-only: no build step, by design)
+
+| Step | Result |
+|---|---|
+| unit / clippy / fmt / package / e2e | **not re-run**: no source or package byte changed; the delivered package is the hosted-verified 0.2.36 |
+| package gate | `verify-sdk-package.py rftoolsbuilder` -> **1/1** (`tests 175 passed, 0 failed`, `clippy 0 warning(s)`, hosted `CHECK_EXIT=0`/`FITS_EXIT=0`, runtime byte-identical, no packed `Cargo.lock`) |
+| slice gate | `check-slice.py rftoolsbuilder --strict --shots` -> `ok rftoolsbuilder: pin, ladder, both verdicts, notes, shots`, exit 0 |
+| log gate | `check-e2e-logs.py rftoolsbuilder --strict --shots` -> `logs=6  ok=6  missing-exit=0  bad-exit=0  shot-problems=0`, exit 0 |
+| skills gate | `check-skills.py --notes ports/rftoolsbuilder --strict` exit 0; `--vision`/`--ci` on this section exit 0 |
+
+**Coverage - the entity-mode / isMovable family (re-confirmed):**
+
+| family | status | proof |
+|---|---|---|
+| the `entityMode` flag and its default off | **tested** (unchanged) | unit `the_entity_mode_gates_the_chambers_entity_move`; in game `/chamberentity` reads `entity mode off` then `on` (run 50939711489) |
+| Move/Swap carry the volume's entities, Copy/Collect/Back do not | **tested** | unit: the five-mode table; in game: the on pass moved the cow, the off pass did not |
+| the saved flag on the controller | **tested** | in game: the flag is written and read back between the two passes |
+| `entities_in` + `teleport_to` | **tested** | in game: source 1 -> 0 and destination 0 -> 1 for the NoAI cow |
+| `isMovable` (`SupportStatus`) over a volume | **tested** | units `a_chamber_cell_is_ok_warn_or_unmovable`, `the_support_status_max_is_error_over_warn_over_ok`; in game: `the chamber contains an unmovable machine` |
+| a refusal changes nothing | **tested** | in game: source stone 25 -> 25, destination air 27 -> 27, FE 76402 -> 76402 |
+| the jar's whole-block `BlockInformation` classification | **not carried** | slice 42 difference 2: only this package's controller is an error |
+| Back's `swapEntities` | **not carried** | slice 42 difference 4 |
+| support blocks | **not carried** | gap 5's last line; the next slice |
+
+Visual: headless (evidence-only re-gate: no in-game leg ran and no product byte changed - the family's in-game proof is slice 42's hosted run 50939711489), no frames, no visual claim
+
+CI: backend=none (no CI dispatch: evidence-only re-gate at 7ec3f5b, no product change, so no ladder or e2e leg ran; the family's hosted proof is slice 42's runs 50939711489 and 50951635318); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Slice 44 (0.2.37, 2026-12-23) - the support block, the MapColor plane tint, and the c666da0 re-cut
+
+Two families share version **0.2.37**: the support-block work built at `7ec3f5b` (run
+`51229553284`) and the map-colour planes closed at `c666da0` (run `51380451857`, this dispatch),
+plus the mandatory pin re-cut between them. Class `content`, tier `deep`, as every slice.
+Licence MIT (`licence-gate.py` exit 0; `dispatch-gate.py` exit 0, registry OURS on `main`:
+`Update`, never an `Add`). Registry `main` head at the gate: newest entry **0.2.36**; no open
+`submit/rftoolsbuilder-*` PR. Version 0.2.37 is kept across both dispatches (the re-cut is an
+identity change, not a second feature bump).
+
+### The support block (gap 5's last line, built at 7ec3f5b)
+
+`rftoolsbuilder:support_block` - the chamber's plan marker. `makeSupportBlocks` leaves one in
+each empty end of a worked cell pair carrying the worse `isMovable` status (a machine it must not
+move reads `error`, an ordinary block `ok`), `SupportBlock.useWithoutItem` clears the whole
+connected chain on a click, and a pass with the support mode off clears the markers in its
+volume. The port carries it as a block with a `STATUS` blockstate plus the chain walk in
+`runtime.rs` (`support_chain`, `chamber_cell_status`) and the click rule in `support.rs`.
+
+Hosted proof, run `51229553284` (pin `7ec3f5b`): ladder `178 passed; 0 failed`, e2e `PASS` +
+`EXIT:0`, `SHOT_GATE=PASS frames=15`, generic inverted leg
+`FAIL: built 24 cells, expected 25 (selftest, must fail)` + `EXIT:1`; package **217,217 B**
+sha256 `a0efd8ab9015ccfca58d0328e6e4805d1e1633112af487490ef0cb9aceaa71b8`. The PASS line's
+support clauses: *"a click on a support block clears its whole connected chain (3 of 3 cells)
+while a chain two blocks away stays (3 of 3), and a refused offset-1 chamber pass leaves its plan
+markers behind with status=error beside the controller and status=ok beside an ordinary block,
+the click clearing those 3 connected markers too, and a pass with the support mode off clears a
+stray marker in its volume"*.
+
+| family | status | proof |
+|---|---|---|
+| the support block registers with its `STATUS` state | **tested** | run `51229553284`: `successfully filled 3 block(s)`, `status=error` / `status=ok` read back by `ctl block` |
+| the click clears the connected chain only | **tested** | the same run: clicked 3 of 3 -> 0, the other chain 3 of 3 stays |
+| the status word is the worse isMovable of the pair | **tested** | unit `the_support_status_max_is_error_over_warn_over_ok`; in game the controller mirror reads `error`, the stone mirror `ok` |
+| the support mode off clears a pass's markers | **tested** | the same run: the stray marker at the volume's top is air after the pass |
+
+### Pin: c666da0 re-cut (the first step of this dispatch)
+
+`ports/tools/repin-port.sh rftoolsbuilder --apply` moved `[native] horizon` to
+**`c666da0ce8ba97d5542e9d321d40f9df10455e29`** and `mixins` to
+**`4b21053b491513f3991272cca1898e39889de06c`** (version kept at 0.2.37), staged
+`.horizon/sdk/` from `ports/_shared/sdk/c666da0/` and removed the two retired-pin caches. The
+harness's shared-binary defaults were re-pointed from `horizon-7ec3f5b` to `horizon-c666da0`
+(`tools/e2e.sh`, `tools/e2e-chunkload.sh`). Compile-checking against the new breaking surface
+found two real changes, both fixed in this slice:
+
+- `Screen.slots` is now `Vec<Option<ScreenSlot>>` (`ScreenSlot { position, no_item_icon }`)
+  instead of `Vec<Option<[f32; 2]>>`: `gui_screen` builds the struct (`E0277` in run
+  `51343765604`).
+- the nine `#[expect(clippy::needless_update)]` guards on `ModContainer`/`Screen`/...
+  literals are **unfulfilled** at c666da0 (the types gained fields, so
+  `..Default::default()` is now genuinely needed): removed (run `51347850565`).
+
+### MapColor id -> RGB (the tinted-plane family, closed at c666da0)
+
+The slice-22 verdict (`blocked(MapColor id-to-RGB table)`) is now **clear**: c666da0 adds
+`BlockStates::map_color_rgba` (`MapColor.getColorFromPackedId`: upper 6 bits palette id, lower 2
+shade, `block/block_states.rs:439,446`), beside the old `BlockStates::map_color`, plus the new
+`hook:map_color` / `BlockPart::map_color`. The separate row **"`MAP_COLORS` not declared
+internal"** is unchanged and stays recorded: the pin's table is still private to
+`horizon-items`; the port does not need it because `map_color_rgba` decodes the pin's own table
+(a bundled copy would be Mojang data). This port declares no custom block map colour, so it
+does not implement the new `map_color` hook - the game's own state facts are the jar's answer.
+
+The jar's `ShapeBlockInfo.getColor` (re-derived in slice 22, jar `rftoolsbuilder-1.21-7.0.8.jar`)
+is now carried whole:
+
+1. a null state (palette value 0) is `COL_DEFAULT` (0.5, 0.3, 0.5);
+2. else the state's `MapColor.col` bytes over 255, at the base shade
+   (`map_color_rgba((id << 2) | 2)` - shade 2 is the 255/255 modifier, i.e. the unshaded col);
+3. block identity overrides: `minecraft:lava` -> `COL_LAVA`, the three nether-brick blocks ->
+   `COL_NETHERBRICK`, this package's SUPPORT block -> `COL_DEFAULT`;
+4. then the jar's clamp: per channel, `c * 1.2 > 1.0` becomes 0.825 (so pure red tints
+   0xD20000, not 0xFF0000).
+
+The per-state `getMapColor(clientLevel, pos)` can depend on position upstream; the SDK reads the
+state's static `MapColor` fact - a recorded simplification (the ghost block is a block id, and
+the port already reads its default state).
+
+### What the port carries
+
+- **Pure rules** (`runtime.rs`): `MAP_COLOUR_BASE_SHADE`, `map_pixel`,
+  `projector_map_colour`, `projector_colour_clamp`, `PROJECTOR_COLOUR_LAVA` /
+  `PROJECTOR_COLOUR_NETHERBRICK` / `PROJECTOR_SUPPORT_BLOCK`, `projector_block_colour`,
+  `projector_plane_colour`, `projector_plane_tint_for` and the readout formatter
+  `map_colour_line`; `projector_cell_draw` is now the jar's one-argument branch (models only
+  under `renderBlockModels`, tinted planes otherwise). Six new tests (184 in all).
+- **Glue** (`support.rs`): `/rftoolsbuilder rgb <state>` - the state is read as `/setblock`
+  reads it (`text`, greedy, so `minecraft:grass_block[snap=...]` needs no quoting), and the
+  reply names the MapColor id, its base-shade RGBA and the jar's clamped tint. The projector
+  submit now builds one cell list for scan and plain/composition cards and draws each cell as
+  its block model under `renderBlockModels` or as a plane tinted by
+  `projector_plane_tint_for` (palette 0 keeps `projector_plane_tint`), so ghost and scan cells
+  are flat MapColor planes by default instead of block models (deviation 3 closed).
+- Version stays 0.2.37. The delivered package is the c666da0 one: **222,032 B**, sha256
+  `89f906d58d98267ff88d851ababc4d1c2095e833a84aebce874d64ce30292a2f`, built twice
+  byte-identically on the hosted runner (`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0`,
+  `SDK_PIN=c666da0ce8...`). It supersedes the old-pin 0.2.37 build above (217,217 B) and the
+  pre-README c666da0 build (221,864 B, run `51380451857`).
+
+### Red -> green
+
+- **Red (unit), run `51345701348`:** the six new tests first, tree without the implementation -
+  `cannot find function map_pixel`, `projector_map_colour`, `projector_colour_clamp`,
+  `map_colour_line`, `cannot find value MAP_COLOUR_BASE_SHADE` / `PROJECTOR_COLOUR_LAVA` /
+  `PROJECTOR_COLOUR_NETHERBRICK`, ladder `EXIT:101`, e2e skipped by `needs: ladder`.
+- **Green, run `51380451857`** (before the README line): ladder success (`184 passed;
+  0 failed`, fmt/clippy exit 0, 0 warnings), package built twice identical (**221,864 B**
+  sha256 `3446def60ad8493c1b4e3d0f4a129f35559f52ff0b0372a1894fdf490384bee8`), check/fits 0,
+  default e2e `PASS` + `EXIT:0`, `SHOT_GATE=PASS frames=17`, generic inverted leg `EXIT:1`.
+- **Final green, run `51393233839`** (the README line in the package, and the `SELFTEST=rgb`
+  leg): the same ladder (`184 passed; 0 failed`), package built twice identical
+  (**222,032 B** sha256 `89f906d58d98267ff88d851ababc4d1c2095e833a84aebce874d64ce30292a2f`,
+  `CHECK_EXIT=0`, `FITS_EXIT=0`), default e2e `PASS` + `EXIT:0`, `SHOT_GATE=PASS frames=17`,
+  and the inverted `SELFTEST=rgb` leg `FAIL: the grass block readout is not MapColor 1 /
+  80b238ff: minecraft:grass_block: map colour 1, rgba 7fb238ff, tint 7fb238 (selftest: must
+  fail)` + `EXIT:1`. The rgb leg needs a `workflow_dispatch` (`selftest_name` input): a
+  push-triggered run carries no inputs, which is why `51380451857`'s inverted leg was the
+  generic `1`. The first rgb dispatch (`51387524654`) was superseded by `51393233839` in the
+  workflow's cancel-in-progress group.
+
+### In game (0.2.37 at c666da0, run 51393233839)
+
+Quoted from `e2e-human.log`:
+
+```
+rgb grass: minecraft:grass_block: map colour 1, rgba 7fb238ff, tint 7fb238
+rgb stone: minecraft:stone: map colour 11, rgba 707070ff, tint 707070
+rgb redstone block: minecraft:redstone_block: map colour 4, rgba ff0000ff, tint d20000
+projector map-colour status: Projector at 74 102 -70: projecting 45 cells, offset 4, scale 146, angle 0
+map-colour plane pixels: off 49665 ({"pixels": 49665, "width": 1280, "height": 720}), models on 0 ({"pixels": 0, "width": 1280, "height": 720})
+```
+
+The plane count is fail-capable both ways: with no tint (the old COL_DEFAULT purple) the red
+predicate counts 0, and under `rendermodelson` the block models replace the planes (0 of 49,665).
+The predicate keeps red high but green/blue at most 8, which the redstone texture (average
+175, 24, 5; no texel under g=12) cannot meet.
+
+### Harness: the c666da0 recipe crash and the load-only shim
+
+At c666da0 an unknown item in a carried recipe is a **fatal load error**
+(`crafting::Ingredient::validate_recipe`), and the Builder's and Composer's recipes name the
+sibling `rftoolsbase:machine_frame`. The single-repo hosted workspace has no sibling ports, so
+the game crashed at startup (`Horizon crashed: recipe ... F: unknown item
+rftoolsbase:machine_frame`; measured in runs `51355750362` main game and `51369362719` guest).
+`tools/e2e.sh` now writes a harness-only load-only `rftoolsbase` content shim declaring that one
+item and passes it as `--dev-mod` to **both** the main and the LAN guest launch. It proves
+nothing about the parent: the frame recipes craft against the shim. The same workspace also
+showed that Brigadier's `phrase` argument rejects `minecraft:grass_block` unquoted (run
+`51372934367`), which is why the readout takes `text`.
+
+### Ladder (0.2.37 at c666da0, final hosted run 51393233839)
+
+| Step | Result | Log |
+|---|---|---|
+| fmt | exit 0 | `fmt.log` |
+| unit tests | `184 passed; 0 failed` | `unit.log` |
+| clippy | exit 0, 0 warnings | `clippy.log` |
+| package build x2 | 222,032 B, both `89f906d5...`, `BUILD_CMP=identical` | `package-build.log`, `package-2.log` |
+| registry check | `CHECK_EXIT=0` | `package-check.log` |
+| fits | `FITS_EXIT=0` | `package-fits.log` |
+| default e2e | `PASS` + `EXIT:0` | `e2e-human.log` |
+| screenshot gate | `SHOT_GATE=PASS frames=17` | `shot-gate.txt` |
+| inverted `SELFTEST=rgb` leg | `EXIT:1` with the `(selftest: must fail)` marker | `e2e-selftest-1.log` |
+
+### Coverage - the map-colour family
+
+| family | status | proof |
+|---|---|---|
+| state -> MapColor id | **tested** | `/rftoolsbuilder rgb`: grass 1, stone 11, redstone block 4 |
+| MapColor id -> RGBA/RGB | **tested** | the same replies: 7fb238ff, 707070ff, ff0000ff; base shade 2 (the pin's `map_color_rgba` decode) |
+| `MapColor.col` tinted planes (ghost/scan/default-off) | **tested** | ghost frame: flat stone-grey planes (0x707070); redstone ghost frame 49,665 red pixels; scan frame: flat grey plane; all read by eye |
+| the x1.2 clamp | **tested** | redstone block raw ff0000 -> tint d20000 (0.825) in the readout |
+| lava / nether-brick constants, SUPPORT -> COL_DEFAULT | **unit-tested** | `the_block_colour_rule_is_the_jars_identity_overrides_then_map_colour`; no in-game rig for those blocks in this slice |
+| grayscale of a MapColor plane | **unit-tested** | `a_plane_greyscales_its_map_colour_when_the_toggle_is_on` (grass 0.6225) |
+| `MAP_COLORS` declared internal | **not needed, recorded** | the pin's table stays private to `horizon-items`; `map_color_rgba` decodes it |
+| `hook:map_color` / `BlockPart::map_color` | **not used** | the port declares no custom block map colour; the game's state facts are the jar's answer |
+
+Visual: screenshots read-open 17 frame(s), sha256 d23587a9 673b021d b9650acf 34761d6e ffadb23a f1b3f1df 2488a880 2f6b9e66 3c503f73 06a2b8d6 07672a4f a94909c2 c4ee82c6 fbd42813 a3db8546 8dc870dd 7905776e, verdict recorded, PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** spawn protection (the other pin-gated re-check): at c666da0 `PlayerRef::may_interact`
+exists (`player_may_interact`, `host/players.rs:813`) beside the fake-player
+`perform_action` path whose `ActionRefused::Protected` covers spawn protection - the two
+handles slice 16 was blocked on (`blocked(no mayInteract handle at 11cd443)`). **Gate first:**
+`javap` the jar's Builder/quarry write path and read how it consults
+`ServerLevel.mayInteract` (which player, before which write), then check the port's fake-player
+actor against `may_interact`. **Exact in-game assertion (to confirm at the gate):** put a
+27-cell quarry rig inside the world spawn's protection radius and run it as a level-0 guest -
+all 27 cells are refused/skipped with no drops, while the same rig 40 blocks outside quarries
+27 and the owner (level 4) quarries 27 inside; `SELFTEST=spawnprotect` expects the guest's
+protected pass to quarry and exits 1. The projector scanline flash stays
+`blocked(no additive-blend submit)` (no `set_blend` in the c666da0 surface).
+
+## Slice 45 (audit-only re-gate, no version, 2026-12-23) - spawn protection re-check at c666da0: blocked(no dedicated-server harness)
+
+The previous section's Next slice proposed the spawn protection family as the other
+pin-gated re-check: `PlayerRef::may_interact` now exists at c666da0 beside the fake-player
+`perform_action` `ActionRefused::Protected` path. This slice ran the gate first - jar, pin and
+harness - and makes **no product change**: the family is still not observable in this port's
+e2e harness, for a reason now measured rather than assumed. Class `content`, tier `deep`, as
+every slice. Licence MIT (`licence-gate.py` exit 0); `dispatch-gate.py` exit 0, registry OURS on
+`main` -> `Update`, never an `Add`.
+
+### Gate first (every fact read from the artefact)
+
+- **Registry and package:** `main`'s newest `rftoolsbuilder` entry is **0.2.36**; PR **#3800**
+  (`Update rftoolsbuilder 0.2.37`, branch `submit/rftoolsbuilder-0.2.37`) is **open**. The port's
+  manifest is 0.2.37 at `c666da0`/`4b21053b`, and its delivered package is **222,032 B**, SHA-256
+  `89f906d5…92a2f` - the brief's facts confirmed. `precheck-mod.py` answers exit 3 ("already
+  ported - not a new dispatch"), which is the expected continuation verdict, not a stop.
+- **The jar never consults `ServerLevel.mayInteract`.** `javap`/constant-pool grep over all 222
+  class files of `rftoolsbuilder-1.21-7.0.8.jar` (615 entries): **0** references to `mayInteract`, `mayUseItemAt`,
+  `isBlockProtected` or `SpawnProtection`. `BuilderTileEntity.commonQuarryBlock` takes its actor
+  from `FakePlayerGetter.get()` - a NeoForge `FakePlayerFactory.get(level, GameProfile(ownerUUID
+  or the name-derived `rftools_builder` UUID, owner name))` - posts `BlockEvent.BreakEvent` with
+  that fake, rolls drops with `THIS_ENTITY` = the fake, and writes the block with a raw
+  `Level.setBlock` (`clearOrDirtBlock`). Placement is `Tools.placeStackAt` ->
+  `BlockItem.place(BlockPlaceContext(fake))` - no `gameMode`, so no `mayInteract` there either.
+  Upstream's only protection respect is the `BreakEvent` other mods can cancel.
+- **The pin has the handle now:** `PlayerRef::may_interact` (`host/players.rs:813`; generated
+  `mod_api_generated_host.rs:5675`; `hooks/notes.rs:1933` says it checks spawn protection and
+  the world border), and `ActionRefused::Protected` (`backend.rs:9-31`) documents
+  `ServerLevel.mayInteract` for `perform_action`. But `player_place_block`
+  (`game/modding/native_player_place.rs:47`) checks world bounds, load state and the unchanged
+  state only - it never asks `mayInteract`.
+- **Spawn protection is a dedicated-server concept in the pin:** `spawn_protection_for`
+  (`game/network/lan_actions/packets.rs:17-25`) returns a radius only when
+  `ExecutionRole::DedicatedServer` (`horizon-gameplay/src/execution_role.rs:38-41`), the radius
+  is > 0, ops is non-empty and the actor is not op; `may_interact_at`
+  (`game/entities/extinguish.rs:12-19`) then tests the world spawn square. The radius is
+  settable only through the dedicated-server management command
+  (`game/interface/dedicated/management.rs:321-343` -> `network/lan/mod.rs:2285-2287`).
+- **This harness is an integrated server:** `tools/e2e.sh:478-487` launches
+  `horizon-ctl launch --game horizon-client --world … --creative --offscreen --wait` (no
+  dedicated mode exists in the ctl launch options, pin `docs/horizon-ctl-commands.md:10`). The
+  game binary's `--dedicated` argument (`entry/runtime_environment.rs:9-30`) is a server process
+  with no player, while every phase here is player-driven; a dedicated-server leg would need a
+  server process plus a connected client, which the harness does not run.
+
+### What the port already covers
+
+`cell_protected` (`support.rs:5321`) is the world-border + world-bounds arm that the pin's
+`may_interact` also tests, and slice 16 proved it in game (a size-11 border: 9 quarried inside,
+18 skipped outside, the outside cells still stone). The spawn-protection arm cannot be made
+non-zero in an integrated server, so a 27-cell rig inside the radius cannot be refused here, no
+owner/guest differential can show it (the `ops` test is behind the same dedicated gate), and
+`SELFTEST=spawnprotect` would have no protected result to invert.
+
+### Verdict
+
+`blocked(spawn-protection-not-observable-in-integrated-harness)`. No code change, no version
+(0.2.37 stays delivered), no run dispatched. It unblocks with a dedicated-server e2e harness (a
+`--dedicated` server process plus a connected client) or a pin change that computes spawn
+protection for non-op actors on integrated servers.
+
+**Coverage - the spawn-protection family:**
+
+| family | status | proof |
+|---|---|---|
+| spawn protection inside the radius refuses a Builder pass | `blocked(no dedicated-server harness)` | `packets.rs:17-25` requires `ExecutionRole::DedicatedServer`; the harness is integrated (`e2e.sh:478-487`) |
+| the fake actor's `may_interact` | not observable | `entities/extinguish.rs:12-19` is the only implementation; its spawn arm is the dedicated-gated radius |
+| the world-border arm of `may_interact` | tested (slice 16, unchanged) | 9 quarried / 18 skipped in a size-11 border; outside cells still stone |
+| owner (level 4) vs level-0 guest differential | `blocked(same)` | `spawn_protection_for` checks `ops` only after the dedicated gate |
+| jar behaviour | n/a - upstream never calls `mayInteract` | 0 of 222 class files reference it; `BreakEvent` is its only protection respect |
+
+Visual: headless (blocked(spawn-protection-not-observable-in-integrated-harness); no in-game leg ran this slice), no frames, no visual claim
+
+CI: backend=none (no CI dispatch this slice: evidence-only blocked re-gate at c666da0; the port's last hosted run 51393233839 was github); no other backend tried
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+## Next slice
+
+**Family:** the mover grab volume, gap 3's remainder: *"the card-derived AABB and the grabbed-id map stay out of scope"*
+(slice-10 section; the port uses a fixed 3x3 volume re-read each tick). It fits the `deep` tier
+because it is entity work the pin already exposes (`LevelRef::entities_in`, `EntityRef` box
+reads) with no new dimension or renderer. **Exact in-game assertion:** place a source mover with
+a vehicle card spanning two cells, put one NoAI cow straddling the AABB edge and one outside it,
+run `/rftoolsbuilder move`, and assert the type-filtered `ctl entities` count at the destination
+rises by exactly the straddling cow (1) while the outside cow stays at the source - the
+card-derived AABB, not the fixed 3x3, is what decides. Re-check the spawn protection family at
+the next pin or when a dedicated-server harness exists.
+
+## Slice 47 (0.2.39, 2026-12-25) - the mover grab volume at ee172b7, and the pin's `ScreenSlot` removal
+
+**Result: done** - the mover's card-derived AABB and grabbed-id map are implemented and proven in game at
+Horizon **`ee172b7b26ebc080a62d0914363e5e3c4de68c84`** + mixins `4b21053b491513f3991272cca1898e39889de06c`,
+launcher **0.2.123**, game **26.4.1**. Class `content`, tier `deep`, MIT rank 0 (`licence-gate.py` exit 0,
+`dispatch-gate.py` exit 0: registry OURS on `main` -> `Update`, never `Add`). The port was re-cut with
+`ports/tools/repin-port.sh rftoolsbuilder --bump patch --apply` before compiling; `Cargo.toml` was
+bumped to 0.2.39 alongside `horizon-mod.toml`.
+
+### What changed
+
+- **`src/runtime.rs`** - two pure rules plus two tests (184 -> **190 unit tests**):
+  `entity_box_intersects` (strict overlap on all three axes, the pin's `AABB.intersects`), and
+  `grab_in_aabb(cells, at, candidates)` (the uuids whose box strictly overlaps the vehicle card's
+  own AABB; an empty vehicle grabs nothing). `the_grab_selects_only_entities_whose_box_overlaps_the_card_aabb`
+  pins the exact edge-straddle scenario (2-cell vehicle at `[20,101,24]`, AABB `[20,101,24]..[21,103,25]`,
+  edge cow box `[20.55,102,24.05]..[21.45,103.4,24.95]` grabbed, west cow
+  `[19.05,102,24.05]..[19.95,103.4,24.95]` and face-only contact at `y=103` refused);
+  `the_grabbed_map_is_frozen_once_for_the_whole_move` pins the frozen `grabbedEntities` map.
+- **`src/support.rs`** - `mover_tick` now mints/resolves each candidate's stable id with
+  `EntityRef::uuid(host)` (API 373) instead of `known_uuid`, which returned `None` for a freshly
+  summoned mob that had no saved UUID yet, leaving the grabbed map empty; it reads
+  `EntityRef::bounding_box(host)` and applies `grab_in_aabb` once per move, then follows only those
+  ids for the whole move. At ee172b7 `ScreenSlot` was removed and `Screen::slots` is now
+  `Vec<Option<[f32; 2]>>`, so `gui_screen()` no longer wraps positions in `ScreenSlot`;
+  the nine now-needless `..ModContainer::default()` / `..ModEnergyBuffer::default()` struct updates
+  were removed for clippy `-D warnings`.
+- **`tools/e2e.sh`** - the mover rig now places the edge cow at exact x=`MX+1.0`, z=`MZ+0.5`
+  (straddling the card AABB's east edge) and the outside cow at x=`MX-0.5`, z=`MZ+0.5` (inside the
+  old fixed 3x3, strictly outside the card AABB), using explicit half-block coordinates because
+  `$((MX)).5` for a negative `MX` is `MX-0.5`, 0.05 outside the AABB on both axes. The infusion
+  cow is likewise placed at the AABB centre. `hilight_aim` waits 220 ticks so the 200-tick chat
+  overlay fades before both hilight frames (at 26.4.1 the status replies hid the full frame's
+  fourth row and skewed the pixel ratio to 24/27; with chat faded the parsed ratio is exactly
+  18/27). `SHARED` now points at `ports/_shared/bin/horizon-ee172b7` and default `RES` at 26.4.1.
+
+### Red -> green (hosted, Tier G)
+
+| run | verdict | evidence |
+|---|---|---|
+| 51667121216 | RED, ladder=failure (`fmt --check` on the new test lines, EXIT:1), e2e skipped by `needs: ladder` | `run-51667121216/verdict.txt` |
+| 51667809047 | RED, ladder=failure (fmt on the new import wrap, EXIT:1), e2e skipped | `run-51667809047/verdict.txt` |
+| 51668430055 | ladder=failure: `error[E0432]: unresolved import mod_api::ScreenSlot` (ee172b7 removal), EXIT:101 | `run-51668430055/unit.log` |
+| 51669566563, 51670985600 | ladder=failure: remaining `..Default::default()` struct updates under clippy `-D warnings`, EXIT:101 | `run-51669566563/clippy.log`, `run-51670985600/clippy.log` |
+| 51671985659 | ladder green, e2e=failure at the mover (0 cows moved: harness cows 0.05 outside the AABB on both axes; `cow before: [[-18.5,102.0,-24.5],[-20.5,102.0,-24.5]]`) | `run-51671985659/e2e-human.log` |
+| 51680112486 | ladder green, e2e=failure at the infusion cow arrival (same negative-coordinate 0.05 gap) and then hilight pixel ratio 24/27 (chat overlay occlusion) | `run-51680112486/e2e-human.log`, `shots-51680112486/` |
+| 51684868469 | ladder green, e2e=failure at hilight (2793/3183 -> 24 of 27, chat lines over the fourth row) | `run-51684868469/e2e-human.log`, `shots-51684868469/` |
+| **51692499406** | **GREEN** ladder=success e2e=success | `run-51692499406/verdict.txt` |
+
+Green ladder: `fmt` EXIT:0, `cargo test` **190 passed; 0 failed** EXIT:0, clippy EXIT:0 with 0 warnings,
+package build x2 `227385 B` sha256 `d2315173642de6f170703af439dd8c3548561a5811efb2631862fc6328c27cc8`
+`BUILD_CMP=identical`, `CHECK_EXIT=0`, `FITS_EXIT=0`.
+Green e2e: `PASS` + `EXIT:0`; inverted `SELFTEST=1` leg
+`FAIL: built 24 cells, expected 25 (selftest, must fail)` + `EXIT:1`;
+`SHOT_GATE=PASS run=51692499406 mod=rftoolsbuilder frames=18`.
+Mover assertion from `e2e-human.log`: `grab AABB [-20,101,-24]..[-19,103,-23]`,
+`cow before: [[-19.0,102.0,-23.5],[-20.5,102.0,-23.5]]`,
+`cow after: [[-15.0,102.0,-23.5],[-20.5,102.0,-23.5]]`, `cows after: destination 1, source 1`,
+second move `no vehicle card in the source mover`, infusion move 750 FE at `infusion 0.5` with
+the cow arriving. Hilight: `7246 / 10954 -> 18 of 27 cells (status says 18)`.
+
+### Coverage - the mover grab volume family
+
+| family | status | proof |
+|---|---|---|
+| card-derived grab AABB | **tested** | unit: `the_grab_aabb_is_the_box_of_the_cards_own_cells` and `the_grab_selects_only_entities_whose_box_overlaps_the_card_aabb` (strict overlap, edge straddle, face-only exclusion); in game: 2-cell vehicle grabs the straddling cow (destination 1) and not the west cow (source 1) |
+| grabbed-id map (`grabbedEntities`) | **tested** | unit: `the_grabbed_map_holds_entity_uuids`, `the_grabbed_map_is_frozen_once_for_the_whole_move`; in game: `entity.uuid` mints/resolves ids for freshly summoned cows, one cow moves 4 interpolated ticks, the outside cow never enters the frozen map |
+| idempotence / cardless control | **tested** | second move refused with `no vehicle card in the source mover` and destination count unchanged; cardless source leaves its cow in place |
+| ee172b7 `Screen` slot layout | **tested** | Builder GUI frame (`e2e-gui-menu.png`) shows two slots with the card in the first and 986000 FE bar; 190 unit tests and clippy green |
+| mover infusion fee | **tested** | 750 FE at saved `infusable:128` with `infusion 0.5` and the cow arriving at the destination |
+| spawn protection | `blocked(spawn-protection-not-observable-in-integrated-harness)` | slice 45 gate: dedicated-server-only radius (`packets.rs:17-25`) |
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 18 frame(s), sha256 4d6f1978 1fef8f2e 3493a3b6 f9a5cd93 9cfb56ae dfebb894 afaa02b6 2d2780ac 05929b94 23e243f4 30c6871c e8fa9f6d 30293893 0daef0bf 8918df6d 86b3cf45 4001fd13 5b7ded91, verdict recorded, PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04); single backend: no other backend tried
+
+CF: not-applicable (brief forbids publication; orchestrator handles registry PRs/releases and post-publish Cloudflare release validation)
+
+## Next slice
+
+**Family:** spawn protection re-check at the next pin / dedicated-server harness (unchanged, slice 45), or the remaining
+mover GUI/vehicle-builder surface (`MoverControllerTileEntity` control pages, `VehicleCard` multiblock
+authoring by placing blocks instead of `/rftoolsbuilder movervehicle`). **Exact in-game assertion for a
+dedicated-server spawn-protection slice:** run a 27-cell quarry rig inside the world spawn's protection
+radius as a level-0 guest — all 27 cells are skipped with no drops while the same rig 40 blocks outside
+quarries 27 and the owner (level 4) quarries 27 inside; `SELFTEST=spawnprotect` expects the guest's
+protected pass to quarry and exits 1.
